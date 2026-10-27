@@ -24,3 +24,4 @@ AGENTS.md
 pc/secguard_data/
 pc/config.json
 pc/__pycache__/
+*.bak_*

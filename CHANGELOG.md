@@ -2,6 +2,19 @@
 
 All notable changes to OhmShield（前身 OhmGateShield）. 版本規則：MVP = 1.0.0；小修改升最後碼、局部功能升中間碼、大改版升第一碼。
 
+## 1.3.0 — 2026-10-27
+- SecGuard 1.3.0（`pc/`）：
+  - **根憑證逐張分級**：改看登錄檔實體存放位置（`SystemCertificates\{Root,AuthRoot}\Certificates`、Policies、Enterprise）＋用途（EKU 能否簽 HTTPS）＋ CAPI2 事件 4097（自動加入）／4108（自動移除）。只在微軟 AuthRoot 的變化 → info、自動接受（先備份基準）、不通知；不在微軟清單且可簽網站 → alert。修正：`Cert:\CurrentUser\Root` 是合併視圖，舊版把 Windows 自動根憑證更新誤報成中間人憑證。
+  - **排程／開機啟動看數位簽章**：collector 新增 `sig`（Authenticode 狀態與簽署者）；白名單或 Microsoft 簽章 → info，別家簽章／無簽章／可疑指令 → warn。
+  - **少見自啟動點**（新類別 `persist`）：Winlogon Shell/Userinit、BootExecute、Policies\Explorer\Run、RunOnceEx、啟動資料夾轉向、WMI 事件訂閱。
+  - **系統強化建議**（新類別 `harden`，不計分、不自動改）：HVCI、易受攻擊驅動封鎖清單、LSA 保護、防竄改、SMBv1。
+  - **讀空防呆**：根憑證／排程／自啟動數量掉到基準一半以下 → 判收集失敗，不比對、不寫基準；一次移除 >5 張根憑證不自動接受。
+  - selftest 新增 3 例（使用者憑證庫 MITM 根憑證、Windows 自動更新、讀空），共 18 例全過。
+
+## 1.2.1 — 2026-10-22
+- SecGuard 1.2.2：資安只管我們自己的保護。防火牆（別家軟體負責）的開關與設定變化不再檢查、不列出、不計分（`SKIP_CATS`）。報告項目保留 `noscore` 欄位，`counts.noscore` 記不計分項數，供日後其他參考項使用。
+- shield_status 1.2.1：不計分項不進待辦清單。
+
 ## 1.2.0 — 2026-10-22
 - 併入 OhmSecGuard 1.2.1 成為 `pc/` 模組：一個倉庫涵蓋網頁門牌、漏洞情報、電腦三條線。
 - `config.example.json` 的 `secguard_report` 預設指向 `pc/secguard_data/report.json`，裝好即自動合分。

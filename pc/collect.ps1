@@ -102,6 +102,33 @@ $o.rootcerts = Try-Run 'rootcerts' {
   foreach ($st in 'CurrentUser','LocalMachine') { Get-ChildItem "Cert:\$st\Root" | ForEach-Object { $r += ($st + '|' + $_.Thumbprint + '|' + $_.Subject) } }
   $r
 }
+# ---- v1.3.0: 根憑證「實體存放位置 + 用途 + Windows 自動更新事件」 ----
+# 背景：Cert:\CurrentUser\Root 是「合併視圖」，會把電腦層級與微軟自動更新(AuthRoot)的憑證也算進來，
+#       單看它會把 Windows 自動更新誤判成「使用者被裝憑證」。要看登錄檔裡的實體位置才準(同 Elastic 官方偵測規則的做法)。
+$o.rootcert_meta = Try-Run 'rootmeta' {
+  $phys = @{}
+  $map = [ordered]@{
+    'HKCU:\Software\Microsoft\SystemCertificates\Root\Certificates' = 'user';
+    'HKCU:\Software\Policies\Microsoft\SystemCertificates\Root\Certificates' = 'user_policy';
+    'HKLM:\SOFTWARE\Microsoft\SystemCertificates\Root\Certificates' = 'machine';
+    'HKLM:\SOFTWARE\Microsoft\SystemCertificates\AuthRoot\Certificates' = 'ms_authroot';
+    'HKLM:\SOFTWARE\Policies\Microsoft\SystemCertificates\Root\Certificates' = 'machine_policy';
+    'HKLM:\SOFTWARE\Microsoft\EnterpriseCertificates\Root\Certificates' = 'enterprise' }
+  foreach ($k in $map.Keys) { Get-ChildItem $k -ErrorAction SilentlyContinue | ForEach-Object { $t = $_.PSChildName.ToUpper(); if (-not $phys.ContainsKey($t)) { $phys[$t] = @() }; $phys[$t] += $map[$k] } }
+  $r = [ordered]@{}
+  Get-ChildItem 'Cert:\CurrentUser\Root' | ForEach-Object {
+    $c = $_
+    $eku = @($c.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' } | ForEach-Object { $_.EnhancedKeyUsages | ForEach-Object { $_.Value } })
+    $r[$c.Thumbprint.ToUpper()] = [ordered]@{ subject = $c.Subject; issuer = $c.Issuer; nb = $c.NotBefore.ToString('yyyy-MM-dd'); na = $c.NotAfter.ToString('yyyy-MM-dd');
+      self = ($c.Subject -eq $c.Issuer); eku = $eku; phys = @($phys[$c.Thumbprint.ToUpper()]) }
+  }
+  $r
+}
+$o.rootcert_events = Try-Run 'rootevents' {
+  @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Microsoft-Windows-CAPI2'; Id = 4097, 4108; StartTime = (Get-Date).AddDays(-45) } -MaxEvents 300 -ErrorAction SilentlyContinue | ForEach-Object {
+    $m = [regex]::Match($_.Message, '([0-9A-Fa-f]{40})')
+    [ordered]@{ t = $_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss'); id = $_.Id; thumb = $m.Value.ToUpper() } })
+}
 $o.def_policy = Try-Run 'defpolicy' {
   $r = [ordered]@{}
   Get-ChildItem 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
@@ -150,10 +177,23 @@ $o.uac = Try-Run 'uac' { [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Window
 $o.rdp_deny = Try-Run 'rdp' { [int](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server').fDenyTSConnections }
 
 # ---- Scheduled tasks (what the user context can see) ----
+# ---- v1.3.0: 排程/自啟動的執行檔數位簽章（Microsoft 簽章的新項目不再誤報；node.exe 等別家簽章仍要看）----
+$script:sigCache = @{}
+function Get-ExeSigner([string]$cmd) {
+  if (-not $cmd) { return '' }
+  $x = [Environment]::ExpandEnvironmentVariables($cmd).Trim()
+  if ($x.StartsWith('"')) { $p = $x.Substring(1).Split('"')[0] } else { $m = [regex]::Match($x, '^(.+?\.(exe|com|dll|scr))\b', 'IgnoreCase'); $p = if ($m.Success) { $m.Groups[1].Value } else { $x.Split(' ')[0] } }
+  if (-not [IO.Path]::IsPathRooted($p)) { $w = Join-Path $env:SystemRoot ('System32\' + $p); if (Test-Path $w) { $p = $w } elseif (Test-Path ($w + '.exe')) { $p = $w + '.exe' } }
+  if ($script:sigCache.ContainsKey($p)) { return $script:sigCache[$p] }
+  $r = ''
+  if (Test-Path -LiteralPath $p -PathType Leaf) { $s = Get-AuthenticodeSignature -LiteralPath $p; $r = ([string]$s.Status) + '|' + ([string]$s.SignerCertificate.Subject -replace '^CN=("?)([^",]+)\1.*$', '$2') } else { $r = 'NoFile|' }
+  $script:sigCache[$p] = $r
+  return $r
+}
 $o.tasks = Try-Run 'tasks' {
   @(Get-ScheduledTask | ForEach-Object {
     $acts = @($_.Actions | ForEach-Object { (([string]$_.Execute) + ' ' + ([string]$_.Arguments)).Trim() }) -join ' && '
-    [ordered]@{ key = ($_.TaskPath + $_.TaskName); state = [string]$_.State; author = [string]$_.Author; date = [string]$_.Date; act = $acts }
+    [ordered]@{ key = ($_.TaskPath + $_.TaskName); state = [string]$_.State; author = [string]$_.Author; date = [string]$_.Date; act = $acts; sig = (Get-ExeSigner ([string]@($_.Actions)[0].Execute)) }
   })
 }
 
@@ -164,7 +204,7 @@ $o.autostart = Try-Run 'autostart' {
                  'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\Microsoft\Windows\CurrentVersion\RunOnce',
                  'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run') {
     $p = Get-ItemProperty $k
-    if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { $r += [ordered]@{ key = ($k + '\' + $_.Name); cmd = [string]$_.Value } } }
+    if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { $r += [ordered]@{ key = ($k + '\' + $_.Name); cmd = [string]$_.Value; sig = (Get-ExeSigner ([string]$_.Value)) } } }
   }
   foreach ($d in [Environment]::GetFolderPath('Startup'), [Environment]::GetFolderPath('CommonStartup')) {
     Get-ChildItem $d -File | ForEach-Object { $r += [ordered]@{ key = ('Startup\' + $_.Name); cmd = $_.FullName } }
@@ -172,6 +212,43 @@ $o.autostart = Try-Run 'autostart' {
   $r
 }
 
+# ---- v1.3.0: 少見但常被濫用的自啟動點 + WMI 事件訂閱 + 系統強化狀態（全部只讀）----
+# 依據：Nextron「最常見持久化 Run Keys/Startup」、MITRE T1546.003 WMI、2026 BYOVD/ClickFix 趨勢
+$o.persist_extra = Try-Run 'persist' {
+  $r = @()
+  foreach ($k in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run','HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run',
+                 'HKLM:\Software\Microsoft\Windows\CurrentVersion\RunOnceEx','HKCU:\Software\Microsoft\Windows\CurrentVersion\RunServices') {
+    $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
+    if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { $r += ('runkey|' + $k + '\' + $_.Name + '=' + [string]$_.Value) } }
+  }
+  $wl = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
+  $r += ('winlogon|Shell=' + [string]$wl.Shell); $r += ('winlogon|Userinit=' + [string]$wl.Userinit)
+  $wu = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
+  if ($wu.Shell) { $r += ('winlogon|HKCU Shell=' + [string]$wu.Shell) }
+  $sm = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction SilentlyContinue
+  $r += ('bootexec|' + (@($sm.BootExecute) -join ';'))
+  foreach ($k in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders','HKLM:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders') {
+    $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
+    foreach ($n in 'Startup','Common Startup') { if ($p.$n) { $r += ('startupdir|' + $n + '=' + [string]$p.$n) } }
+  }
+  try { Get-CimInstance -Namespace root\subscription -ClassName __EventConsumer -ErrorAction Stop | ForEach-Object { $r += ('wmi|' + $_.CimClass.CimClassName + ':' + $_.Name) } } catch { $r += 'wmi|NEED_ADMIN' }
+  $r
+}
+$o.hardening = Try-Run 'hardening' {
+  $h = [ordered]@{}
+  $mp = Get-MpComputerStatus -ErrorAction SilentlyContinue
+  $h.tamper = [string]$mp.IsTamperProtected; $h.realtime = [string]$mp.RealTimeProtectionEnabled; $h.sig_age_days = [string]$mp.AntivirusSignatureAge
+  $ci = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity' -ErrorAction SilentlyContinue
+  $h.hvci = [string]$ci.Enabled
+  $cfg = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config' -ErrorAction SilentlyContinue
+  $h.driver_blocklist = if ($null -eq $cfg.VulnerableDriverBlocklistEnable) { 'default' } else { [string]$cfg.VulnerableDriverBlocklistEnable }
+  $lsa = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -ErrorAction SilentlyContinue
+  $h.lsa_ppl = [string]$lsa.RunAsPPL
+  $sb = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging' -ErrorAction SilentlyContinue
+  $h.ps_scriptblock = [string]$sb.EnableScriptBlockLogging
+  $h.smb1 = [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters' -ErrorAction SilentlyContinue).SMB1
+  $h
+}
 # ---- Known IOC from 2026-10-08 incident ----
 $o.ioc = Try-Run 'ioc' {
   @(Get-ChildItem "$env:SystemRoot\System32" -Directory -Filter '*VersionAgent*' | Select-Object -ExpandProperty FullName)

@@ -9,7 +9,7 @@ import os, sys, json, time, datetime
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from shield_common import CFG, load_json, save_json, now_s, Lock
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 
 
 def _age_h(ts):
@@ -84,7 +84,7 @@ def build(write=True):
         lines["pc"] = {"score": pc if isinstance(pc, (int, float)) else None, "last_run": sg.get("ts", ""),
                        "alerts": (sg.get("counts") or {}).get("alert", 0), "warns": (sg.get("counts") or {}).get("warn", 0)}
         for f in sg.get("findings", []) or []:
-            if f.get("level") in ("alert", "warn"):
+            if f.get("level") in ("alert", "warn") and not f.get("noscore"):  # 防火牆等不計分項不進待辦
                 todo.append({"line": "pc", "level": f["level"], "text": f.get("title", "")})
 
     scores = [v["score"] for v in lines.values() if isinstance(v.get("score"), (int, float))]

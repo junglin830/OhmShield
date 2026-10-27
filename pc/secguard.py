@@ -20,6 +20,7 @@ OhmSecGuard — 只看不改的 Windows 個人電腦資安巡檢（Proxy／Click
 資料夾：與本檔同層的 secguard_data\
 """
 import hashlib
+import shutil
 import json
 import os
 import re
@@ -27,7 +28,7 @@ import subprocess
 import sys
 import time
 
-VERSION = '1.2.1'  # ClickFix 規則：要有執行器關鍵字(powershell/mshta/cmd /c…)，單純網址/檔案路徑不算
+VERSION = '1.3.0'  # 1.3.0 根憑證自動分級（實體位置/用途/Windows 自動更新事件）、排程看簽章、少見自啟動點、系統強化、空讀防呆
 QUICK_CATS = ('proxy', 'winhttp', 'env_proxy', 'tool_proxy', 'hosts', 'browser', 'rootcert', 'clickfix', 'defevents', 'admin')
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, 'secguard_data')
@@ -153,6 +154,7 @@ def snapshot(d):
         'browser': d.get('browser_policy') or {},
         'rootcert': sorted(_as_list(d.get('rootcerts'))),
         'clickfix': sorted(_as_list(d.get('runmru'))),
+        'persist': sorted(_as_list(d.get('persist_extra'))),
     }
 
 
@@ -161,6 +163,7 @@ CAT_NAME = {
     'tool_proxy': 'git / npm / pip 的 Proxy', 'hosts': 'hosts 檔', 'dns': 'DNS 伺服器', 'firewall': '防火牆',
     'tasks': '排程工作', 'autostart': '開機自動啟動', 'browser': '瀏覽器政策（代理/強制擴充功能）',
     'rootcert': '受信任根憑證', 'clickfix': 'Win+R / 檔案總管網址列紀錄',
+    'persist': '少見自啟動點（Winlogon/BootExecute/WMI訂閱/啟動資料夾轉向/Policies Run）', 'harden': '系統強化設定',
 }
 CLICKFIX = re.compile(r'(?i)(powershell|pwsh|mshta|curl|wget|bitsadmin|certutil|rundll32|regsvr32|msiexec\s+/i\s*https?|\biex\b|invoke-(expression|webrequest|restmethod)|-enc(odedcommand)?\s|frombase64|\bcmd(\.exe)?\s+/c)')
 
@@ -182,15 +185,106 @@ def _diff(a, b):
 
 
 # ------------------------------------------------------------------ analysis
+SKIP_CATS = ('firewall',)  # 別家軟體負責的類別：完全不檢查、不列出
+
+
+def _score(findings):
+    """計分只算 noscore=False 的項目；noscore 只列出供參考。"""
+    sc = [f for f in findings if not f.get('noscore')]
+    counts = {k: sum(1 for f in sc if f['level'] == k) for k in ('alert', 'warn', 'info')}
+    counts['noscore'] = len(findings) - len(sc)
+    return counts, max(0, 100 - counts['alert'] * 25 - counts['warn'] * 8 - counts['info'] * 1)
+
+
+# ------------------------------------------------------------------ v1.3.0 根憑證自動分級
+EKU_TLS = '1.3.6.1.5.5.7.3.1'   # 伺服器驗證(HTTPS 網站) → 能拿來做中間人攔截
+PHYS_NAME = {'user': '你帳號的憑證庫', 'user_policy': '帳號群組原則', 'machine': '電腦層級憑證庫(需管理員)',
+             'ms_authroot': '微軟自動更新清單(AuthRoot)', 'machine_policy': '電腦群組原則', 'enterprise': '企業憑證庫'}
+
+
+def _cn(subject):
+    m = re.search(r'CN=([^,]+)', subject or '')
+    return (m.group(1) if m else (subject or '')).strip()
+
+
+def triage_roots(ch, d):
+    """把根憑證的每一筆新增/移除分級。回傳 list[dict]。"""
+    meta = d.get('rootcert_meta') or {}
+    meta = {k.upper(): v for k, v in meta.items()} if isinstance(meta, dict) else {}
+    ev = {}
+    for e in _as_list(d.get('rootcert_events')):
+        if isinstance(e, dict) and e.get('thumb'):
+            ev.setdefault(e['thumb'].upper(), e)
+    items = []
+    seen = set()   # 同一張憑證在 CurrentUser/LocalMachine 合併視圖各出現一次 → 只算一筆
+    for x in ch:
+        kind = 'add' if x.startswith('新增：') else 'del'
+        parts = x[3:].split('|', 2)
+        thumb = parts[1].upper() if len(parts) > 1 else ''
+        if (kind, thumb) in seen:
+            continue
+        seen.add((kind, thumb))
+        subj = parts[2] if len(parts) > 2 else ''
+        m = meta.get(thumb) or {}
+        phys = [p for p in _as_list(m.get('phys')) if p]
+        eku = [p for p in _as_list(m.get('eku')) if p]
+        e = ev.get(thumb)
+        tls = (not eku) or EKU_TLS in eku
+        if kind == 'del':
+            lvl = 'info'
+            why = 'Windows 自動移除已退役的根憑證（%s）' % e['t'] if e and e.get('id') == 4108 else '根憑證被移除（移除不會造成攔截風險）'
+        elif phys and set(phys) <= {'ms_authroot'}:
+            lvl = 'info'
+            why = 'Windows 自動根憑證更新，來自微軟信任清單' + ('（系統事件 %s）' % e['t'] if e and e.get('id') == 4097 else '')
+        else:
+            if any(p in ('user', 'user_policy') for p in phys):
+                where = '裝在你自己帳號的憑證庫，不在微軟信任清單'
+            elif phys:
+                where = '裝在%s，不在微軟信任清單' % '、'.join(PHYS_NAME.get(p, p) for p in phys if p != 'ms_authroot')
+            else:
+                where = '找不到實際存放位置'
+            lvl = 'alert' if (tls and phys) else 'warn'
+            why = where + '；' + ('可以用來假冒 HTTPS 網站 → 有中間人攔截風險' if tls else '只能用在程式簽章，不能攔截 HTTPS')
+        items.append(dict(kind=kind, thumb=thumb, name=_cn(m.get('subject') or subj), subject=m.get('subject') or subj,
+                          level=lvl, why=why, phys=phys, tls=tls, nb=m.get('nb'), na=m.get('na'), event=e))
+    if sum(1 for i in items if i['kind'] == 'del') > 5:
+        for i in items:
+            if i['kind'] == 'del' and not (i.get('event') and i['event'].get('id') == 4108):
+                i['level'] = 'warn'
+                i['why'] = '一次被移除很多張根憑證（少見），要確認'
+    return items
+
+
+def _auto_accept_roots(base, findings, snap):
+    """全部都是 Windows 自動更新 → 自動寫進基準，下次不再列。"""
+    f = next((f for f in findings if f.get('id') == 'changed_rootcert' and f.get('auto_accept')), None)
+    if not f or not base or 'rootcert' not in snap:
+        return False
+    # 防呆：只接受「有 Windows 事件佐證或在微軟清單」的變化；一次移除超過 5 張不自動接受
+    dels = [i for i in f.get('certs', []) if i['kind'] == 'del']
+    if len(dels) > 5 or not snap.get('rootcert'):
+        return False
+    shutil.copy2(BASELINE, BASELINE + '.bak_autoaccept')
+    base.setdefault('snap', {})['rootcert'] = snap['rootcert']
+    base['updated'] = _now()
+    base.setdefault('accepted', {})['rootcert_auto'] = _now()
+    _save(BASELINE, base)
+    _event('auto_accept', cat='rootcert', certs=[dict(k=i['kind'], name=i['name'], thumb=i['thumb'], why=i['why']) for i in f.get('certs', [])])
+    return True
+
+
 def analyse(d, base):
     F = []
     cfg = _cfg()
     ioc_domains = cfg.get('hosts_must_block', IOC_DOMAINS)
     own = re.compile(cfg['own_hints']) if cfg.get('own_hints') else OWN_HINTS
 
-    def add(fid, cat, level, title, detail='', fix=None, notify=False, data=None, advice=''):
+    def add(fid, cat, level, title, detail='', fix=None, notify=False, data=None, advice='', noscore=False):
+        # 防火牆通常由別家軟體負責：不列、不計分
+        if cat in SKIP_CATS:
+            return
         F.append(dict(id=fid, cat=cat, level=level, title=title, detail=detail, advice=advice,
-                      fix=fix, notify=notify, fp=_fp([fid, level, title, detail, data])))
+                      fix=fix, notify=notify, noscore=noscore, fp=_fp([fid, level, title, detail, data])))
 
     snap = snapshot(d)
     listen = set(int(x) for x in _as_list(d.get('listen')) if str(x).isdigit())
@@ -218,26 +312,64 @@ def analyse(d, base):
     # ---------- 與基準線比對（任何變化都記錄；Proxy 類變化一律通知）
     if base:
         bsnap = base.get('snap') or {}
-        for cat in ('proxy', 'winhttp', 'env_proxy', 'tool_proxy', 'hosts', 'dns', 'firewall', 'tasks', 'autostart', 'browser', 'rootcert'):
+        for cat in ('proxy', 'winhttp', 'env_proxy', 'tool_proxy', 'hosts', 'dns', 'firewall', 'tasks', 'autostart', 'browser', 'rootcert', 'persist'):
             failed = any(e.startswith(cat.split('_')[0] + ':') or e.startswith(cat + ':') or e.startswith(cat + 's:') for e in _as_list(d.get('errors')))
             if failed or (d.get('quick') and cat not in QUICK_CATS):
                 continue
             if cat not in bsnap:
                 continue  # 新增類別：第一次只建基準，不報差異
+            # v1.3.0 防呆：在受限環境(封裝程式底下)執行時，憑證/排程清單可能整份讀成空的，
+            # 不能當成「全部被刪除」→ 視為收集失敗，跳過比對、更不能自動接受寫進基準。
+            if cat in ('rootcert', 'tasks', 'autostart') and isinstance(bsnap.get(cat), list) and len(bsnap[cat]) >= 10 \
+                    and len(snap.get(cat) or []) < len(bsnap[cat]) * 0.5:
+                add('collect_empty_' + cat, 'system', 'warn', '%s 這次讀到的數量異常少（%d → %d），判定為收集失敗，未比對' % (CAT_NAME[cat], len(bsnap[cat]), len(snap.get(cat) or [])),
+                    '通常是巡檢在受限環境執行（例如從封裝的 App 底下啟動）。基準線沒有被改動。', noscore=True,
+                    advice='重新巡檢一次；連續出現請確認巡檢不是從封裝 App（MSIX）底下啟動')
+                continue
             if cat in bsnap and bsnap[cat] != snap[cat]:
                 ch = _diff(bsnap[cat], snap[cat])
                 if not ch:
                     continue
                 net = cat in ('proxy', 'winhttp', 'env_proxy', 'tool_proxy', 'dns', 'hosts')
                 if cat == 'rootcert':
-                    added = [x[3:] for x in ch if x.startswith('新增：')]
-                    lvl = 'alert' if any(x.startswith('CurrentUser|') for x in added) else ('warn' if added else 'info')
-                    note = '（可能被裝了中間人憑證，可偷看 HTTPS）' if added else ''
+                    # v1.3.0：逐筆分級（實體位置/用途/Windows 自動更新事件），不再只看合併視圖的 CurrentUser 字頭
+                    items = triage_roots(ch, d)
+                    worst = 'alert' if any(i['level'] == 'alert' for i in items) else ('warn' if any(i['level'] == 'warn' for i in items) else 'info')
+                    auto = worst == 'info'
+                    note = {'alert': '（有不在微軟清單、可攔截 HTTPS 的新憑證）', 'warn': '（有不在微軟清單的新憑證，風險較低）',
+                            'info': '（全部是 Windows 自動更新，已自動接受）'}[worst]
+                    lines = ['%s：%s｜%s｜指紋 %s…' % ('新增' if i['kind'] == 'add' else '移除', i['name'], i['why'], i['thumb'][:8]) for i in items]
+                    n0 = len(F)
+                    add('changed_rootcert', cat, worst, '%s 有變化%s' % (CAT_NAME[cat], note), '\n'.join(lines[:30]),
+                        notify=(worst != 'info'), data=ch, noscore=auto,
+                        advice=('不用處理，系統已自動記錄並接受' if auto else
+                                '自己裝的(例如抓包/VPN工具) → 按「接受為新基準」；不是 → 到 憑證管理(certmgr.msc) 刪掉該指紋，並全機掃毒'))
+                    if len(F) > n0:
+                        F[-1]['auto_accept'] = auto
+                        F[-1]['certs'] = items
+                    continue
                 elif cat in ('tasks', 'autostart'):
+                    # v1.3.0：新項目逐筆看「自家 / Microsoft 簽章 / 別家簽章 / 沒簽章」，可疑指令一律升級
                     added = [x[3:] for x in ch if x.startswith('新增：')]
-                    is_own = all(own.search(x) for x in added) if added else True
-                    lvl = 'info' if is_own else 'warn'
-                    note = '（全部是白名單內的自家程式）' if is_own and added else ''
+                    src = {i.get('key'): i for i in _as_list(d.get(cat)) if isinstance(i, dict)}
+                    tags, bad = [], False
+                    for k in added:
+                        it = src.get(k) or {}
+                        cmd = it.get('act') or it.get('cmd') or ''
+                        st, _, who = (it.get('sig') or '').partition('|')
+                        sus = [why for pat, why in SUSPICIOUS_ACT if re.search(pat, cmd)]
+                        if sus:
+                            tags.append('%s ← 可疑：%s' % (k, sus[0])); bad = True
+                        elif own.search(k) or own.search(cmd):
+                            tags.append(k + ' ← 白名單自家')
+                        elif st == 'Valid' and who.startswith('Microsoft'):
+                            tags.append(k + ' ← Microsoft 簽章')
+                        else:
+                            tags.append('%s ← %s' % (k, ('簽章：' + who) if st == 'Valid' else '沒有有效簽章，要看一下')); bad = True
+                    lvl = 'warn' if bad else 'info'
+                    note = '（全部是白名單自家或 Microsoft 簽章程式）' if added and not bad else ''
+                    if tags:
+                        ch = tags + [x for x in ch if not x.startswith('新增：')]
                 else:
                     lvl = 'warn'
                     note = ''
@@ -245,6 +377,42 @@ def analyse(d, base):
                     fix='restore_proxy' if cat == 'proxy' else None, notify=(lvl != 'info'), data=ch,
                     advice='是自己改的 → 按「接受為新基準」；不是 → %s' % ('按「還原 Proxy 到基準」' if cat == 'proxy' else '看下方說明處理'))
 
+    # ---------- v1.3.0 少見自啟動點：內容本身就不正常（不需基準線）
+    pe = _as_list(d.get('persist_extra'))
+    for x in pe:
+        if x.startswith('winlogon|Shell=') and x.split('=', 1)[1].strip().lower() not in ('explorer.exe', ''):
+            add('winlogon_shell', 'persist', 'alert', 'Winlogon 開機殼層被改掉了：' + x.split('=', 1)[1], '正常只能是 explorer.exe；被改代表登入就會先跑別的程式。', notify=True,
+                advice='不是自己改的 → 以管理員還原為 explorer.exe 並全機掃毒')
+        if x.startswith('winlogon|HKCU Shell='):
+            add('winlogon_hkcu', 'persist', 'alert', '你的帳號另外設定了開機殼層：' + x.split('=', 1)[1], '一般電腦不會有這一項，常見於惡意程式持久化。', notify=True)
+        if x.startswith('winlogon|Userinit=') and x.split('=', 1)[1].strip().lower().rstrip(',') not in ('c:\\windows\\system32\\userinit.exe', 'userinit.exe'):
+            add('winlogon_userinit', 'persist', 'alert', 'Winlogon Userinit 多掛了程式：' + x.split('=', 1)[1], '正常只有 userinit.exe。', notify=True)
+        if x.startswith('bootexec|') and x[9:].strip().lower() not in ('autocheck autochk *', ''):
+            add('bootexec', 'persist', 'warn', '開機前執行（BootExecute）有額外項目', x[9:], notify=True, advice='磁碟工具有時會加；不認得就要查')
+        if x.startswith('wmi|') and 'SCM Event Log Consumer' not in x and 'NEED_ADMIN' not in x:
+            add('wmi_sub', 'persist', 'warn', '有 WMI 事件訂閱（無檔案型持久化常用）：' + x[4:], '這種自啟動不會出現在排程或啟動資料夾。', notify=True)
+        if x.startswith('runkey|'):
+            sus = [why for pat, why in SUSPICIOUS_ACT if re.search(pat, x)]
+            if sus:
+                add('runkey_sus', 'persist', 'alert', '少見自啟動點有可疑指令', x[7:] + '\n' + sus[0], notify=True)
+    # ---------- v1.3.0 系統強化（只建議，不自動改；不計分）
+    hd = d.get('hardening') or {}
+    if hd:
+        if hd.get('realtime') == 'False':
+            add('harden_rt', 'harden', 'alert', 'Defender 即時保護被關掉', '', notify=True, advice='打開 Windows 安全性 › 病毒與威脅防護 › 即時保護')
+        if hd.get('tamper') == 'False':
+            add('harden_tamper', 'harden', 'warn', 'Defender 防竄改保護沒開', '惡意程式可以直接關掉防毒。', notify=True, advice='Windows 安全性 › 病毒與威脅防護設定 › 防竄改保護 打開')
+        if hd.get('sig_age_days') not in (None, '', '0', '1', '2'):
+            add('harden_sig', 'harden', 'warn', '病毒碼 %s 天沒更新' % hd.get('sig_age_days'), '', notify=True)
+        if hd.get('driver_blocklist') == '0':
+            add('harden_drv', 'harden', 'warn', '易受攻擊驅動程式封鎖清單被關閉', '2026 常見「自帶漏洞驅動(BYOVD)」關掉防毒的手法。', noscore=True)
+        if hd.get('hvci') != '1':
+            add('harden_hvci', 'harden', 'info', '建議：核心隔離「記憶體完整性」未開啟', '可擋惡意驅動程式；少數舊驅動/遊戲反作弊可能不相容，先確認再開。', noscore=True,
+                advice='Windows 安全性 › 裝置安全性 › 核心隔離 › 記憶體完整性（自行決定，本工具不自動改）')
+        if hd.get('lsa_ppl') not in ('1', '2'):
+            add('harden_lsa', 'harden', 'info', '建議：LSA 保護未開啟', '可防止密碼被從記憶體偷走。', noscore=True)
+        if hd.get('smb1') == '1':
+            add('harden_smb1', 'harden', 'warn', 'SMBv1 舊協定開著（WannaCry 用的）', '', notify=True)
     # ---------- hosts 內容檢查
     hl = snap['hosts']
     for dom in (ioc_domains if (d.get('hosts') or {}).get('sha256') else []):
@@ -357,7 +525,7 @@ def analyse(d, base):
         add('uac_off', 'system', 'alert', 'UAC（使用者帳戶控制）被關掉了', '任何程式都能直接拿到管理員權限。', notify=True)
     fw = d.get('firewall') or {}
     if fw and not any(fw.values()):
-        add('fw_off', 'firewall', 'warn', 'Windows 防火牆三個設定檔全部關閉',
+        add('fw_off', 'firewall', 'info', 'Windows 防火牆三個設定檔全部關閉',
             '目前 Domain/Private/Public 都是關的。開啟前先確認你的區網服務會不會被擋；本工具只提醒、不自動開。', notify=False,
             advice='先列出需要放行的埠，再開啟防火牆。')
     if d.get('rdp_deny') == 0:
@@ -453,7 +621,7 @@ def _extend_baseline(base, snap, d):
     """新版本新增的類別（瀏覽器政策、根憑證）第一次看到時直接記為基準；clickfix 例外（要你確認才算正常）。"""
     errs = ' '.join(_as_list(d.get('errors')))
     added = []
-    for cat in ('browser', 'rootcert'):
+    for cat in ('browser', 'rootcert', 'persist'):
         if cat not in base.get('snap', {}) and cat in snap and (cat + ':') not in errs and (cat + 's:') not in errs:
             base['snap'][cat] = snap[cat]
             added.append(cat)
@@ -539,11 +707,11 @@ def scan(do_notify=True):
         _event('baseline_created')
     else:
         _extend_baseline(base, snap, d)
+        _auto_accept_roots(base, findings, snap)
     order = {'alert': 0, 'warn': 1, 'info': 2, 'ok': 3}
     findings.sort(key=lambda f: (order.get(f['level'], 9), f['cat']))
     sent = _notify(findings) if do_notify else []
-    counts = {k: sum(1 for f in findings if f['level'] == k) for k in ('alert', 'warn', 'info')}
-    score = max(0, 100 - counts['alert'] * 25 - counts['warn'] * 8 - counts['info'] * 1)
+    counts, score = _score(findings)
     prev = _load(REPORT, {})
     rep = dict(version=VERSION, ts=_now(), took=round(time.time() - t0, 1), score=score, counts=counts, findings=findings,
                raw=dict(proxy=d.get('proxy'), winhttp=d.get('winhttp'), env_proxy=d.get('env_proxy'), tool_proxy=d.get('tool_proxy'),
@@ -552,7 +720,8 @@ def scan(do_notify=True):
                         tasks_n=len(_as_list(d.get('tasks'))), timing=d.get('timing'),
                         browser_policy=d.get('browser_policy'), def_policy=d.get('def_policy'), rootcerts_n=len(_as_list(d.get('rootcerts'))),
                         runmru_n=len(_as_list(d.get('runmru'))), def_events_n=len(_as_list(d.get('def_events'))),
-                        admin=_load(ADMIN_FACTS, None), autostart=d.get('autostart'), errors=d.get('errors')),
+                        admin=_load(ADMIN_FACTS, None), autostart=d.get('autostart'), errors=d.get('errors'),
+                        persist_extra=d.get('persist_extra'), hardening=d.get('hardening'), rootcert_events=d.get('rootcert_events')),
                baseline=dict(created=base.get('created'), updated=base.get('updated'), accepted=base.get('accepted', {})),
                admin_helper=os.path.exists(ADMIN_FACTS), extras=extras(), notified=sent)
     _save(REPORT, rep)
@@ -569,8 +738,9 @@ def quick_scan():
     base = _load(BASELINE, None)
     if not base:
         return scan()
-    fq, _ = analyse(d, base)
+    fq, qsnap = analyse(d, base)
     fq = [f for f in fq if f['cat'] in QUICK_CATS]
+    _auto_accept_roots(base, fq, qsnap)
     rep = _load(REPORT, None)
     if not rep:
         return scan()
@@ -579,10 +749,10 @@ def quick_scan():
     order = {'alert': 0, 'warn': 1, 'info': 2, 'ok': 3}
     allf.sort(key=lambda f: (order.get(f['level'], 9), f['cat']))
     sent = _notify(allf)
-    counts = {k: sum(1 for f in allf if f['level'] == k) for k in ('alert', 'warn', 'info')}
-    rep.update(findings=allf, counts=counts, score=max(0, 100 - counts['alert'] * 25 - counts['warn'] * 8 - counts['info']),
+    counts, score = _score(allf)
+    rep.update(findings=allf, counts=counts, score=score,
                quick_ts=_now(), quick_took=round(time.time() - t0, 1), notified=sent)
-    for k in ('proxy', 'winhttp', 'env_proxy', 'tool_proxy', 'hosts', 'browser_policy', 'rootcerts', 'runmru', 'def_events'):
+    for k in ('proxy', 'winhttp', 'env_proxy', 'tool_proxy', 'hosts', 'browser_policy', 'rootcerts', 'rootcert_meta', 'rootcert_events', 'runmru', 'def_events'):
         if d.get(k) is not None:
             rep.setdefault('raw', {})[k] = d.get(k)
     _save(REPORT, rep)

@@ -24,11 +24,13 @@
 |---|---|---|
 | Proxy | 系統代理開著但指向的本機埠沒人在聽（→ 整台斷網）、指向外部主機、PAC 腳本、WinHTTP、環境變數、git/npm/pip 代理 | 一般 |
 | 瀏覽器政策 | Chrome/Edge/Brave 被政策強制代理、強制安裝擴充功能 | 一般 |
-| 根憑證 | CurrentUser / LocalMachine 受信任根憑證新增（中間人攻擊） | 一般 |
+| 根憑證 | 受信任根憑證新增／移除，**逐張分級**：看登錄檔實體存放位置（使用者／電腦／微軟自動更新 AuthRoot）、用途（能否簽 HTTPS 網站）、Windows 自動更新事件 4097/4108。微軟清單內的自動接受不通知；不在微軟清單且能簽網站 → 中間人警報 | 一般 |
 | ClickFix | Win+R（RunMRU）與檔案總管網址列被貼過 powershell/mshta/curl… 指令 | 一般 |
 | Defender | 即時防護關閉、病毒碼過舊、近 35 天的設定變更事件（5007 排除清單）、威脅事件 | 一般 |
 | hosts / DNS / 臨時埠 | hosts 被導到外部 IP、你封鎖過的惡意網域被解封、DNS 變更、動態埠範圍被縮小 | 一般 |
-| 排程 / 開機啟動 | 新增項目（基準比對）＋可疑特徵（`-enc`、`iex`、下載、改 Defender、mshta…） | 一般 |
+| 排程 / 開機啟動 | 新增項目（基準比對）逐筆看**執行檔數位簽章**：白名單／Microsoft 簽章 → 只記錄；別家簽章、無簽章、可疑特徵（`-enc`、`iex`、下載、改 Defender、mshta…）→ 提醒 | 一般 |
+| 少見自啟動點 | Winlogon Shell／Userinit、BootExecute、Policies\Explorer\Run、RunOnceEx、啟動資料夾被轉向、WMI 事件訂閱 | 一般 |
+| 系統強化（只建議） | 記憶體完整性（HVCI）、易受攻擊驅動程式封鎖清單（防 BYOVD）、LSA 保護、Defender 防竄改、SMBv1 | 一般 |
 | 連線 | 單一行程 TCP 連線 ≥ 800 | 一般 |
 | 隱藏排程 / WMI / 陰影複製 / Defender 排除清單 | Tarrask（SD 被刪）、WMI 事件訂閱常駐、近 35 天陰影複製 ≥ 4 | SYSTEM 輔助（選用） |
 
@@ -69,6 +71,7 @@ python selftest.py                     # 在記憶體裡模擬 16 種攻擊，�
 4. **避開兩個 Windows 坑**：
    - 從某些 MSIX 封裝 App（例如桌面 AI App）底下執行時，HKCU / AppData / 憑證存放區會被虛擬化，讀到的是假的。偵測到就自動透過 WMI 跳出容器重跑。
    - 排程裡的 `pythonw` 直接用 `CREATE_NO_WINDOW` 叫 PowerShell 5 可能卡死在啟動；改由 `wscript` 隱藏啟動、結果寫檔。
+5. **讀空防呆**：`Cert:\CurrentUser\Root` 是合併視圖，不能單看它判斷「誰裝的」；而在受限環境執行時，憑證／排程清單可能整份讀成空的。數量掉到基準一半以下 → 判定收集失敗，不比對、不寫基準。
 
 ## 授權
 
