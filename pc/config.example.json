@@ -2,5 +2,13 @@
   "_doc": "複製成 config.json 再改。全部欄位都可省略。",
   "notify": "toast",
   "own_hints": "(?i)(\\\\MyTools\\\\|MyCompany_|OhmSecGuard|run_hidden\\.vbs)",
-  "hosts_must_block": ["urban-mint-731.com", "blueprint-51.technology", "27oakstreet.cyou"]
+  "hosts_must_block": [
+    "urban-mint-731.com",
+    "blueprint-51.technology",
+    "27oakstreet.cyou"
+  ],
+  "own_roots": [
+    "D:\\MyWork\\"
+  ],
+  "_own_roots_doc": "own_roots：你自己的工作資料夾。Defender 擋下的指令若是 AI 助手工具下的、沒有危險動作、而且只碰這些資料夾，會自動判定為誤判（只記錄不警報）。不設就不會自動判定。"
 }

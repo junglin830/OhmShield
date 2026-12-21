@@ -1,5 +1,5 @@
 # OhmSecGuard collector (user context, READ-ONLY). Outputs one JSON object to stdout.
-# Never changes any setting. Called by _ohm_secguard.py with CREATE_NO_WINDOW.
+# Never changes any setting. Called by secguard.py with CREATE_NO_WINDOW.
 param([string]$Out = '', [switch]$Quick)
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
@@ -142,11 +142,22 @@ $o.def_policy = Try-Run 'defpolicy' {
 }
 $o.def_events = Try-Run 'defevents' {
   $since = (Get-Date).AddDays(-35)
-  @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 5001,5007,5010,5012,1116,1117; StartTime = $since } -MaxEvents 300 |
+  @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 5001,5007,5010,5012,1116,1117,1118,1119; StartTime = $since } -MaxEvents 300 |
     ForEach-Object {
       $m = [string]$_.Message
       if ($_.Id -eq 5007 -and $m -notmatch '(?i)Exclusions|DisableRealtimeMonitoring|DisableBehaviorMonitoring|DisableAntiSpyware|TamperProtection|DisableIOAV') { return }
-      [ordered]@{ id = $_.Id; rec = [int64]$_.RecordId; time = $_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss'); msg = ($m -replace '\s+', ' ').Substring(0, [Math]::Min(420, ($m -replace '\s+', ' ').Length)) }
+      $r = [ordered]@{ id = $_.Id; rec = [int64]$_.RecordId; time = $_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss'); msg = ($m -replace '\s+', ' ').Substring(0, [Math]::Min(420, ($m -replace '\s+', ' ').Length)) }
+      if ($_.Id -ge 1116 -and $_.Id -le 1119) {
+        # v1.4.0: structured fields so the engine can triage a detection (decode the blocked command, see whether remediation succeeded)
+        try {
+          $x = [xml]$_.ToXml(); $f = @{}
+          foreach ($n in $x.Event.EventData.Data) { $f[[string]$n.Name] = [string]$n.'#text' }
+          $pth = [string]$f['Path']; if ($pth.Length -gt 6000) { $pth = $pth.Substring(0, 6000) }
+          $r.threat = [string]$f['Threat Name']; $r.path = $pth; $r.det = [string]$f['Detection ID']
+          $r.action = [string]$f['Action ID']; $r.err = [string]$f['Error Code']; $r.proc = [string]$f['Process Name']
+        } catch {}
+      }
+      $r
     })
 }
 
@@ -192,8 +203,9 @@ function Get-ExeSigner([string]$cmd) {
 }
 $o.tasks = Try-Run 'tasks' {
   @(Get-ScheduledTask | ForEach-Object {
-    $acts = @($_.Actions | ForEach-Object { (([string]$_.Execute) + ' ' + ([string]$_.Arguments)).Trim() }) -join ' && '
-    [ordered]@{ key = ($_.TaskPath + $_.TaskName); state = [string]$_.State; author = [string]$_.Author; date = [string]$_.Date; act = $acts; sig = (Get-ExeSigner ([string]@($_.Actions)[0].Execute)) }
+    # v1.4.0: COM-handler actions have no executable; mark them so built-in Windows tasks are not reported as "unsigned"
+    $acts = @($_.Actions | ForEach-Object { if ($_.ClassId) { 'COM:' + [string]$_.ClassId } else { (([string]$_.Execute) + ' ' + ([string]$_.Arguments)).Trim() } }) -join ' && '
+    [ordered]@{ key = ($_.TaskPath + $_.TaskName); state = [string]$_.State; author = [string]$_.Author; date = [string]$_.Date; act = $acts; sig = (Get-ExeSigner ([string]@($_.Actions)[0].Execute)); user = [string]$_.Principal.UserId; rl = [string]$_.Principal.RunLevel }
   })
 }
 
@@ -206,10 +218,26 @@ $o.autostart = Try-Run 'autostart' {
     $p = Get-ItemProperty $k
     if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { $r += [ordered]@{ key = ($k + '\' + $_.Name); cmd = [string]$_.Value; sig = (Get-ExeSigner ([string]$_.Value)) } } }
   }
+  # v1.4.0: resolve .lnk shortcuts to their real target (+ arguments) so the engine can tell whose program it is
+  $wsh = $null; try { $wsh = New-Object -ComObject WScript.Shell } catch {}
   foreach ($d in [Environment]::GetFolderPath('Startup'), [Environment]::GetFolderPath('CommonStartup')) {
-    Get-ChildItem $d -File | ForEach-Object { $r += [ordered]@{ key = ('Startup\' + $_.Name); cmd = $_.FullName } }
+    Get-ChildItem $d -File | ForEach-Object {
+      $c = $_.FullName; $sg = ''
+      if ($wsh -and $_.Extension -ieq '.lnk') { try { $sc = $wsh.CreateShortcut($_.FullName); if ($sc.TargetPath) { $c = ($_.FullName + ' -> ' + $sc.TargetPath + ' ' + $sc.Arguments).Trim(); $sg = (Get-ExeSigner ([string]$sc.TargetPath)) } } catch {} }
+      $r += [ordered]@{ key = ('Startup\' + $_.Name); cmd = $c; sig = $sg }
+    }
   }
   $r
+}
+
+# ---- v1.4.0: who created shadow copies (VSS 8231 = snapshot started, message carries the caller) + restore points (System Restore 8194) ----
+$o.vss_events = Try-Run 'vss' {
+  $since = (Get-Date).AddDays(-36)
+  @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'VSS','System Restore'; Id = 8231,8194; StartTime = $since } -MaxEvents 400 | ForEach-Object {
+      $m = ([string]$_.Message -replace '\s+', ' ')
+      $px = [regex]::Match($m, '([A-Za-z]:\\[^:;"]+?\.exe|[\w\-\.]+\.exe)', 'IgnoreCase')
+      [ordered]@{ id = $_.Id; time = $_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss'); proc = $(if ($px.Success) { $px.Groups[1].Value } else { '' }); msg = $m.Substring(0, [Math]::Min(200, $m.Length)) }
+  })
 }
 
 # ---- v1.3.0: 少見但常被濫用的自啟動點 + WMI 事件訂閱 + 系統強化狀態（全部只讀）----

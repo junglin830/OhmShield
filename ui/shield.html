@@ -3,7 +3,7 @@
      所有資料都走 /api/shield/*（core/shield_api.py），兩個入口行為一致。 -->
 <html lang="zh-Hant" data-theme="dark">
 <head>
-<meta charset="UTF-8"><meta name="application-version" content="1.2.0">
+<meta charset="UTF-8"><meta name="application-version" content="1.4.0">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>OhmShield 歐姆資安中心</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2330d158' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z'/%3E%3Cpath d='m9 12 2 2 4-4'/%3E%3C/svg%3E">
@@ -224,6 +224,37 @@ td.dim{color:var(--dim2)}
   .kpi .v{font-size:22px}
   .hit{grid-template-columns:1fr}.hit .u{grid-column:1}
 }
+
+/* ===== AI 風險顧問（v1.4.0）===== */
+.sSince{font-size:12px;margin-top:7px;color:var(--dim);display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.sSince b{color:var(--txt);font-weight:650}
+.sTrend{display:block;height:26px;width:132px;flex:none}
+.auto{border:1px solid var(--line);background:var(--card);border-radius:var(--r-lg);padding:14px 20px;margin-bottom:16px}
+.auto .aH{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.auto .aH b{font-size:14px}.auto .aH .sp{flex:1}.auto .aH small{font-size:11.5px;color:var(--dim2)}
+.auto .aList{margin-top:6px}
+.auto .aRow{display:grid;grid-template-columns:88px 46px 1fr;gap:10px;align-items:baseline;padding:9px 0;border-top:1px solid var(--line2);font-size:12.5px}
+.auto .aRow:first-child{border-top:0}
+.auto .aRow .tm{font-family:var(--mono);font-size:11.5px;color:var(--dim2)}
+.auto .aRow .tag{justify-self:start}
+.auto .aRow .tx{min-width:0}.auto .aRow .tx b{font-weight:650}
+.auto .aRow .tx p{color:var(--dim);font-size:12px;line-height:1.6;margin-top:2px;overflow-wrap:anywhere}
+.auto .aEmpty{font-size:12.5px;color:var(--dim2);padding:8px 0 2px;line-height:1.6}
+@media(max-width:640px){.auto{padding:12px 14px}.auto .aRow{grid-template-columns:auto 1fr;gap:4px 8px}.auto .aRow .tx{grid-column:1/-1}}
+.ai{border:1px solid var(--line);background:var(--card);border-radius:var(--r-lg);padding:16px 20px;margin-bottom:16px}
+.ai .aiH{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.ai .aiH b{font-size:14px}.ai .aiH .sp{flex:1}
+.ai .aiHead{font-size:15px;font-weight:700;margin:10px 0 4px}
+.ai .aiSum{font-size:12.5px;color:var(--dim);line-height:1.65}
+.ai .aiList{display:grid;gap:8px;margin-top:12px}
+.ai .aiAct{display:grid;grid-template-columns:26px 1fr;gap:10px;border:1px solid var(--line2);border-radius:var(--r-md);padding:10px 12px;background:var(--card)}
+.ai .aiN{width:24px;height:24px;border-radius:50%;background:var(--tint2);color:var(--acc);font-weight:800;font-size:12px;display:flex;align-items:center;justify-content:center}
+.ai .aiAct .t{font-size:13px;font-weight:700}.ai .aiAct .t small{font-weight:600;color:var(--dim);margin-left:6px}
+.ai .aiAct .w,.ai .aiAct .h{font-size:12px;color:var(--dim);line-height:1.55;margin-top:2px}
+.ai .aiAct .h b{color:var(--txt);font-weight:600}
+.ai .aiWait{font-size:12px;color:var(--dim2);margin-top:10px}
+.ai .aiFoot{font-size:11px;color:var(--dim2);margin-top:10px;line-height:1.6}
+@media(max-width:640px){.ai{padding:14px}}
 </style>
 </head>
 <body>
@@ -249,7 +280,7 @@ td.dim{color:var(--dim2)}
 
   <section class="sum" id="sum">
     <div class="sumL"><div class="ring" id="sRing"><b id="sScore">–</b><small>總分</small></div>
-      <div><div class="sLamp" id="sLamp">讀取中…</div><div class="sMeta" id="sMeta"></div></div></div>
+      <div><div class="sLamp" id="sLamp">讀取中…</div><div class="sMeta" id="sMeta"></div><div class="sSince" id="sSince"></div></div></div>
     <div class="sTodo" id="sTodo"></div>
     <div class="sAct">
       <button class="btn" data-scan="ip">↻ 巡檢門牌</button>
@@ -257,6 +288,18 @@ td.dim{color:var(--dim2)}
       <button class="btn pri" data-scan="patch">巡檢＋安全修補</button>
       <span class="sJobs" id="sJobs"></span>
     </div>
+  </section>
+
+  <section class="auto" id="autoBox">
+    <div class="aH"><b>自動處理紀錄</b><small>資安中心自己做了什麼</small><span class="sp"></span><small id="autoN"></small>
+      <button class="btn" id="autoMore" style="display:none">看全部</button></div>
+    <div class="aList" id="autoBody"><div class="aEmpty">讀取中…</div></div>
+  </section>
+
+  <section class="ai" id="aiBox">
+    <div class="aiH"><b>AI 風險顧問</b><span class="tag self" id="aiProv">未解讀</span><span class="sp"></span>
+      <button class="btn pri" id="aiBtn">請顧問解讀</button></div>
+    <div id="aiBody"><div class="aiSum">把漏洞編號和分數轉成「先做哪幾件事、為什麼、怎麼做」。AI 只給建議，不會動你的系統。</div></div>
   </section>
 
   <div class="mode" id="mode">
@@ -348,6 +391,10 @@ td.dim{color:var(--dim2)}
   <section class="pane" id="p-log">
     <div class="box"><h3>Change list 版本紀錄</h3>
       <div class="topList" id="chgList">
+        <div class="find"><div class="h"><span class="tag self">V1.8.0</span>2026-12-22 · 觀察名單、管理員輔助加固</div><p>不確定要不要留的排程／開機啟動項可先<b>列入觀察</b>：不扣分、不洗通知，指令、簽章、權限有變化才提醒。管理員輔助改裝到只有管理員能寫的位置（舊裝法等於讓任何程式都能借它拿到系統最高權限），並列出「高權限執行、檔案卻放在可改位置」的排程。對外高風險漏洞會講明是哪些套件、在哪個專案。</p></div>
+        <div class="find"><div class="h"><span class="tag self">V1.7.0</span>2026-12-22 · 對外服務自動盤點</div><p>不再只靠手填清單：直接讀門牌程式找出<b>實際轉出去的埠</b>，查是誰在聽、用哪個 Python 環境或 Node 專案，全部自動納入漏洞掃描；認不出的、綁在所有網路介面的都會提醒。</p></div>
+        <div class="find"><div class="h"><span class="tag self">V1.6.0</span>2026-12-22 · 自癒版</div><p>修好的套件被別的安裝悄悄降版時<b>自動修回</b>並查出是誰降的；漏洞依「已遭利用＋被利用機率＋嚴重度」排優先；Defender 事件、磁碟陰影複製、新排程自動分診；總覽顯示燈號持續多久、分數走勢與自動處理紀錄。</p></div>
+        <div class="find"><div class="h"><span class="tag self">V1.1～1.4</span>2026-10-22～29 · 精準判定、電腦線併入、AI 顧問</div><p>對外判定改為看服務實際用的環境；SecGuard 併入成為電腦線；根憑證分診、開機啟動簽章檢查；AI 顧問把三條線的結果講成白話待辦。</p></div>
         <div class="find"><div class="h"><span class="tag self">V1.0.0</span>2026-10-22 · OhmShield 專案化</div><p>網頁門牌、漏洞情報、電腦三條線合成<b>一個總分＋紅黃綠燈＋待處理清單</b>；同一套 core 引擎、同一份資料、同一個介面頁，兩個入口：<b>桌面視窗程式</b>（右下角盾牌常駐、離線可用）與 <b>OSCLAW</b>（手機遠端、LINE 查詢）。所有寫入動作加檔案鎖；頁面可直接觸發巡檢與安全修補。</p></div>
         <div class="find"><div class="h"><span class="tag self">前身</span>2026-10-22 · 資安 IP 封鎖中心 V1.0～V1.3</div><p>IP 情報引擎（PTR＋RDAP＋行為判定 7 種身分、惡意掃描自動封鎖、搜尋引擎官方網域驗證）；漏洞情報（OSV.dev＋CISA KEV、一次一個 --no-deps 安全修補、首輪對外漏洞 212→112）；起因 HITCON PHP2Shell 警示。完整紀錄見 CHANGELOG.md。</p></div>
       </div>
@@ -392,14 +439,15 @@ td.dim{color:var(--dim2)}
     <div class="box"><h3>結論</h3><div id="vNotes"></div></div>
     <div class="box"><h3>我們的執行檔版本</h3><div class="topList" id="vBins"></div></div>
   </div>
+  <div class="box" style="margin-top:16px"><h3>對外服務盤點（門牌實際會轉出去的，自動對照是哪支程式）</h3><div id="vExpo"><div class="ph">讀取中…</div></div></div>
   <div class="box" style="margin-top:16px"><h3>自動修補（對外服務的 Python，安全範圍內）</h3><div id="vPatch"><div class="ph">讀取中…</div></div></div>
-  <div class="box" style="margin-top:16px"><h3>已知漏洞（對外服務優先、嚴重度排序）</h3>
+  <div class="box" style="margin-top:16px"><h3>已知漏洞（對外服務優先，再依「現在修／盡快／排後面」排序）</h3>
     <div class="filters" style="margin-top:4px"><div class="chips" id="vSev"><button class="chip on" data-v="exp">對外服務</button><button class="chip" data-v="ch">嚴重＋高</button><button class="chip" data-v="all">全部</button></div></div>
     <div class="tbl"><div class="tblIn" style="max-height:520px"><table>
-      <thead><tr><th>元件</th><th>目前版本</th><th>嚴重度</th><th>漏洞</th><th>說明</th><th>修補版</th><th>位置</th></tr></thead>
-      <tbody id="vBody"><tr><td colspan="7" class="ph">讀取中…</td></tr></tbody></table></div></div>
+      <thead><tr><th>元件</th><th>目前版本</th><th>嚴重度</th><th title="已有人在利用，或被利用機率高且嚴重 → 現在修">優先</th><th>漏洞</th><th>說明</th><th>修補版</th><th>位置</th></tr></thead>
+      <tbody id="vBody"><tr><td colspan="8" class="ph">讀取中…</td></tr></tbody></table></div></div>
   </div>
-  <div class="box" style="margin-top:16px"><h3>CISA KEV：近 30 天新增、且是我們有裝的產品（已遭實際攻擊利用）</h3><div id="vKevList"><div class="ph">讀取中…</div></div></div>
+  <div class="box" style="margin-top:16px"><h3>CISA KEV：近 30 天新增、且是我們有裝的產品（已遭實際攻擊利用；會比對版本確認是否已含修補）</h3><div id="vKevList"><div class="ph">讀取中…</div></div></div>
   </div>
   <div id="m-pc" style="display:none">
   <section class="kpis" style="grid-template-columns:repeat(5,1fr)">
@@ -688,7 +736,7 @@ const SEVN={CRITICAL:'嚴重',HIGH:'高',MODERATE:'中',MEDIUM:'中',LOW:'低',U
 const SEVC={CRITICAL:'hi',HIGH:'hi',MODERATE:'mid',MEDIUM:'mid',LOW:'lo'};
 async function loadVuln(){
   try{ VW=await sGet('vuln'); renderVuln(); }
-  catch(e){ $('vTxt').textContent='尚無資料（排程每天跑 core/vuln_watch.py run --patch）'; $('vIntel').classList.add('stale'); $('vBody').innerHTML='<tr><td colspan="7" class="ph">讀不到 _vuln_watch.json</td></tr>'; }
+  catch(e){ $('vTxt').textContent='尚無資料（排程每天跑 core/vuln_watch.py run --patch）'; $('vIntel').classList.add('stale'); $('vBody').innerHTML='<tr><td colspan="8" class="ph">讀不到 _vuln_watch.json</td></tr>'; }
 }
 function renderVuln(){
   const m=VW._meta||{}, F=VW.findings||[];
@@ -703,21 +751,39 @@ function renderVuln(){
   const list=F.filter(f=>vSev==='all'||(vSev==='exp'?f.exposed:/CRITICAL|HIGH/.test(f.severity)));
   $('vBody').innerHTML=list.length?list.slice(0,300).map(f=>'<tr><td><b>'+esc(f.component)+'</b>'+(f.exposed?' <span class="tag hi">對外</span>':'')+'</td><td class="m">'+esc(f.version)+'</td>'
     +'<td><span class="tag '+(SEVC[f.severity]||'lo')+'">'+(SEVN[f.severity]||esc(f.severity))+'</span></td>'
+    +'<td style="white-space:nowrap">'+(f.prio?'<span class="tag '+PRIO[f.prio][1]+'">'+PRIO[f.prio][0]+'</span>':'')+(f.kev?' <span class="tag hi" title="CISA KEV：已有人實際拿來攻擊">已遭利用</span>':'')+(f.epss!=null?' <span title="EPSS：未來 30 天內被實際利用的機率" style="font-size:11px;color:var(--dim2)">'+(f.epss*100).toFixed(f.epss<0.1?1:0)+'%</span>':'')+'</td>'
     +'<td class="m"><a href="https://osv.dev/vulnerability/'+encodeURIComponent(f.id)+'" target="_blank" rel="noopener" style="color:var(--acc2)">'+esc((f.cve&&f.cve[0])||f.id)+'</a></td>'
     +'<td class="p" title="'+esc(f.summary)+(f.used_by&&f.used_by.length?'｜用到它的服務：'+esc(f.used_by.join('、')):'')+'">'+esc(f.summary)+'</td><td class="m">'+esc(f.fixed||'—')+'</td>'
     +'<td class="dim" title="'+esc(f.where)+'">'+esc((f.where||'').split('\\').slice(-3).join('\\'))+'</td></tr>').join('')
-    :'<tr><td colspan="7" class="ph">'+(vSev==='exp'?'對外服務沒有已知漏洞 ✓':'沒有符合的漏洞')+'</td></tr>';
+    :'<tr><td colspan="8" class="ph">'+(vSev==='exp'?'對外服務沒有已知漏洞 ✓':'沒有符合的漏洞')+'</td></tr>';
+  const X=VW.exposure, tail2=p=>String(p||'').split('\\').slice(-2).join('\\');
+  $('vExpo').innerHTML=!X?'<div class="ph">還沒設定 gateway_files：目前以手寫的 exposed_services 清單為準</div>':
+    (X.ports||[]).map(r=>{
+      const auto=r.how==='entry'||r.how==='env'||(r.kind==='node'&&r.lock);
+      const st=r.registered?['已登記','self']:r.held_by?['待命中','lo']:auto?['自動納入','mid']:r.live?['認不出來','hi']:['沒在跑','lo'];
+      const kind={python:'Python',node:'Node',other:'其他程式'}[r.kind]||'';
+      const what=r.registered?esc(r.registered):r.held_by?'由「'+esc(r.held_by)+'」先佔著埠，有人連進來才啟動真正的服務':(r.kind==='node'&&r.project?esc(String(r.project).split('\\').pop())+'（'+esc(String(r.entry||r.interpreter||'').split('\\').pop())+'）':esc(r.entry?tail2(r.entry):(r.interpreter?tail2(r.interpreter):'—')));
+      return '<div class="blkRow"><span class="tag '+st[1]+'">'+st[0]+'</span><span class="ip">:'+esc(r.port)+'</span><span class="meta">'+what+(kind&&!r.held_by&&!r.registered?' · '+kind:'')
+        +(r.how==='env'?' · 跑在另一個環境，整個環境算對外':'')+(r.kind==='node'&&r.lock?' · 執行期套件算對外':'')
+        +(r.bind==='0.0.0.0'?' · <b style="color:var(--warn)">區網可直接連</b>':'')
+        +(!r.live&&r.seen?' · 現在沒在跑，上次看到 '+esc(String(r.seen).slice(5,16)):'')+(!r.live&&!r.seen&&!r.registered?' · 啟動後才看得到是哪支程式':'')+'</span></div>'; }).join('')
+    +((X.entries||[]).length?'<p style="margin-top:10px;font-size:12px;color:var(--dim2);line-height:1.7">門牌自己還會啟動或載入 '+X.entries.length+' 支程式，用到的套件一併算對外：'+X.entries.map(e=>'<b style="color:var(--dim)">'+esc(tail2(e))+'</b>').join('、')+'</p>':'')
+    +(X.error?'<p style="margin-top:8px;font-size:12px;color:var(--warn)">盤點時出錯：'+esc(X.error)+'</p>':'');
   const P=VW.patch;
   $('vPatch').innerHTML=!P?'<div class="ph">尚未執行（排程每天巡檢後自動修補）</div>':
     '<p style="margin-bottom:10px">'+esc(P.ts||'')+' · 修好 <b style="color:var(--ok)">'+(P.patched||[]).length+'</b> · 下次再試 <b>'+(P.failed||[]).length+'</b> · 已退回 <b>'+(P.rolled_back||[]).length+'</b> · 需評估 <b style="color:var(--warn)">'+(P.held||[]).length+'</b>'+(P.backup?' · 修補前備份 <span class="m" style="font-family:var(--mono);font-size:11px">'+esc(P.backup.split('\\').pop())+'</span>':'')+'</p>'
-    +(P.patched||[]).map(x=>'<div class="blkRow"><span class="tag self">已修</span><span class="ip">'+esc(x.pkg)+'</span><span class="meta">'+esc(x.from)+' → <b>'+esc(x.to)+'</b>'+(x.left_cross_major&&x.left_cross_major.length?' · 另有跨大版本修補 '+esc(x.left_cross_major.join('、')):'')+'</span></div>').join('')
+    +(P.patched||[]).map(x=>'<div class="blkRow"><span class="tag self">'+(x.heal?'已修回':'已修')+'</span><span class="ip">'+esc(x.pkg)+'</span><span class="meta">'+esc(x.from)+' → <b>'+esc(x.to)+'</b>'+(x.heal&&x.why?' · 原因：'+esc(x.why):'')+(x.accepted_conflicts&&x.accepted_conflicts.length?' · '+x.accepted_conflicts.length+' 個套件宣告不支援此版，已實測可載入':'')+(x.services&&x.services.length?' · 重啟後生效：'+esc(x.services.join('、')):'')+(x.left_cross_major&&x.left_cross_major.length?' · 另有跨大版本修補 '+esc(x.left_cross_major.join('、')):'')+'</span></div>').join('')
+    +(VW.regressions||[]).map(r=>'<div class="blkRow"><span class="tag hi">被降版</span><span class="ip">'+esc(r.pkg)+'</span><span class="meta">驗證過的 '+esc(r.floor)+' → 現在 '+esc(r.cur)+(r.why?' · '+esc(r.why):'')+' · 下一次巡檢自動修回</span></div>').join('')
     +(P.failed||[]).map(x=>'<div class="blkRow"><span class="tag mid">下次再試</span><span class="ip">'+esc(x.pkg)+'</span><span class="meta">'+esc(x.why||'')+(x.to?' · 目標 '+esc(x.to):'')+'</span></div>').join('')
     +(P.rolled_back||[]).map(x=>'<div class="blkRow"><span class="tag mid">已退回</span><span class="ip">'+esc(x.pkg)+'</span><span class="meta">'+esc(x.why||'')+'</span></div>').join('')
-    +(P.held||[]).map(x=>'<div class="blkRow"><span class="tag lo">需評估</span><span class="ip">'+esc(x.pkg)+'</span><span class="meta">'+esc(x.cur)+' → '+esc(x.fix||'?')+' · '+esc(x.why)+'</span></div>').join('');
+    +(P.held||[]).map(x=>'<div class="blkRow"><span class="tag lo">需評估</span><span class="ip">'+esc(x.pkg)+'</span><span class="meta">'+esc(x.cur)+' → '+esc(x.fix||'?')+' · '+esc(x.why)+'</span></div>').join('')
+    +(Object.keys(VW.floors||{}).length?'<p style="margin-top:10px;font-size:12px;color:var(--dim2);line-height:1.6">已驗證底線（之後被別的安裝降版，會自動修回並指出是誰降的）：'+Object.keys(VW.floors).map(k=>'<b style="color:var(--dim)">'+esc(k)+' '+esc(VW.floors[k].version)+'</b>').join('、')+'</p>':'');
   const K=VW.kev||[];
-  $('vKevList').innerHTML=K.length?K.map(k=>'<div class="blkRow"><span class="tag hi">'+esc(k.component)+'</span><span class="ip">'+esc(k.cve)+'</span><span class="meta">'+esc(k.name)+' · 新增 '+esc(k.added)+(k.ransomware==='Known'?' · <b style="color:var(--bad)">勒索軟體使用中</b>':'')+'<br>'+esc(k.action)+'</span><span class="dim" style="font-size:12px;color:var(--dim2)">我們的版本 '+esc(k.version||'?')+'</span></div>').join(''):'<div class="ph">近 30 天沒有和我們產品相關的已遭利用漏洞 ✓</div>';
+  $('vKevList').innerHTML=K.length?K.map(k=>'<div class="blkRow"><span class="tag '+(KEVS[k.status||'unknown']||KEVS.unknown)[1]+'">'+esc(k.component)+'・'+(KEVS[k.status||'unknown']||KEVS.unknown)[0]+'</span><span class="ip">'+esc(k.cve)+'</span><span class="meta">'+esc(k.name)+' · 新增 '+esc(k.added)+(k.ransomware==='Known'?' · <b style="color:var(--bad)">勒索軟體使用中</b>':'')+'<br>'+esc(k.action)+'</span><span class="dim" style="font-size:12px;color:var(--dim2)">我們的版本 '+esc(k.version||'?')+(k.fixed_in?'<br>修補版 '+esc(k.fixed_in):'')+'</span></div>').join(''):'<div class="ph">近 30 天沒有和我們產品相關的已遭利用漏洞 ✓</div>';
 }
 chipGroup('vSev',v=>{vSev=v;if(VW)renderVuln();});
+const PRIO={now:['現在修','hi'],soon:['盡快','mid'],later:['排後面','lo']};
+const KEVS={fixed:['已含修補','self'],affected:['還沒更新','hi'],unknown:['無法自動判定','lo']};
 
 /* 電腦入侵（讀 SecGuard，只讀） */
 let pcLoaded=false;
@@ -733,7 +799,7 @@ async function loadPc(){
     $('pTs').textContent=(d.ts||'–').slice(5,16);
     const lvT={alert:'hi',warn:'mid',info:'lo'}, lvN={alert:'警報',warn:'注意',info:'資訊'};
     const f=d.findings||[];
-    $('pFind').innerHTML=f.length?f.map(x=>'<div class="find"><div class="h"><span class="tag '+(lvT[x.level]||'lo')+'">'+(lvN[x.level]||esc(x.level))+'</span>'+esc(x.title)+'</div><p>'+esc(x.detail||'')+'</p></div>').join(''):'<div class="ph">沒有發現問題 ✓</div>';
+    $('pFind').innerHTML=f.length?f.map(x=>'<div class="find"><div class="h"><span class="tag '+(lvT[x.level]||'lo')+'">'+(lvN[x.level]||esc(x.level))+'</span>'+(x.auto?'<span class="tag self" title="資安中心自己查過並判定，不用人處理">自動判定</span>':'')+esc(x.title)+'</div><p style="white-space:pre-line;overflow-wrap:anywhere">'+esc(x.detail||'')+'</p>'+(x.advice?'<p style="color:var(--dim2)">建議：'+esc(x.advice)+'</p>':'')+'</div>').join(''):'<div class="ph">沒有發現問題 ✓</div>';
     const ct=raw.conn_top||[];
     $('pConn').innerHTML=(Array.isArray(ct)&&ct.length)?ct.map(c=>'<div class="r"><span>'+esc(c.name||c.Name||c.proc||c.pid||'?')+'</span><span>'+esc(c.count||c.Count||c.n||'')+'</span></div>').join(''):'<div class="ph">無資料</div>';
   }catch(e){
@@ -761,10 +827,41 @@ async function loadStatus(){
     $('sScore').textContent=st.score; $('sLamp').innerHTML='<span style="color:'+L[1]+'">●</span> '+L[0];
     const ls=st.lines||{}; $('sMeta').textContent=Object.keys(ls).map(k=>LN[k]+' '+(ls[k].score==null?'–':ls[k].score)).join(' · ')+' · '+(st.ts||'').slice(5,16);
     const T=st.todo||[]; $('sTodo').innerHTML=T.length?T.slice(0,4).map(t=>'<div title="'+esc(t.text)+'"><span class="tag '+(t.level==='alert'?'hi':t.level==='warn'?'mid':'lo')+'">'+(LN[t.line]||'')+'</span> '+esc(t.text)+'</div>').join(''):'<div><span class="tag self">安全</span> 沒有待處理事項</div>';
+    renderSince(st); AUTO=st.actions||[]; renderAuto();
     if(st.ui){ UIC=Object.assign(UIC,st.ui); INK.boss=UIC.owner||'站長';
       const pl=(UIC.links||{}).secguard; if(pl&&$('pcLinkBox')) $('pcLinkBox').innerHTML='<a class="btn" href="'+esc(pl)+'" target="_blank" rel="noopener">開電腦資安中心 ↗</a>'; }
   }catch(e){ $('sLamp').textContent='讀不到總狀態'; $('sMeta').textContent=String(e.message||e); }
 }
+/* 燈號持續多久＋分數走勢（1.6.0） */
+function fmtDays(d){ return d>=1?Math.round(d)+' 天':(d*24>=1?Math.round(d*24)+' 小時':'不到 1 小時'); }
+function trendSvg(H,col){
+  const P=(H||[]).filter(h=>h[1]!=null).map(h=>[new Date(String(h[0]).replace(' ','T')).getTime(),h[1]]).filter(p=>!isNaN(p[0]));
+  if(P.length<2) return '';
+  const w=132,h=26,pad=3,t0=P[0][0],t1=Math.max(Date.now(),P[P.length-1][0]+1);
+  const X=t=>(pad+(w-pad*2)*(t-t0)/(t1-t0)).toFixed(1), Y=v=>(h-pad-(h-pad*2)*Math.max(0,Math.min(100,v))/100).toFixed(1);
+  let d='M'+X(P[0][0])+' '+Y(P[0][1]);
+  for(let i=1;i<P.length;i++) d+=' H'+X(P[i][0])+' V'+Y(P[i][1]);   // 階梯線：分數在兩次紀錄之間維持不變
+  d+=' H'+X(t1);
+  const last=P[P.length-1][1];
+  return '<svg class="sTrend" viewBox="0 0 '+w+' '+h+'" role="img" aria-label="分數走勢"><title>分數走勢（'+esc(String(H[0][0]).slice(5,10))+' 起，共 '+P.length+' 筆）</title>'
+    +'<path d="'+d+'" fill="none" stroke="'+col+'" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" opacity=".9"/>'
+    +'<circle cx="'+X(t1)+'" cy="'+Y(last)+'" r="2.4" fill="'+col+'"/></svg>';
+}
+function renderSince(st){
+  const g=st.level==='green', d=g?st.level_days:st.days_not_green, from=(g?st.since:st.not_green_since)||'';
+  if(d==null){ $('sSince').textContent=''; return; }
+  $('sSince').innerHTML='<span>'+(g?'綠燈已持續 <b>'+fmtDays(d)+'</b>':'已 <b>'+fmtDays(d)+'</b> 不是綠燈'+(from?'（'+esc(from.slice(5,10))+' 起）':''))+'</span>'+trendSvg(st.history,(LAMP[st.level]||LAMP.yellow)[1]);
+}
+/* 自動處理紀錄：資安中心自己做了什麼（1.6.0） */
+let AUTO=[], autoAll=false;
+function renderAuto(){
+  const A=AUTO, el=$('autoBody');
+  if(!A.length){ el.innerHTML='<div class="aEmpty">還沒有紀錄。修補被降版後自動修回、Defender 事件的判定、燈號變化，都會記在這裡。</div>'; $('autoN').textContent=''; $('autoMore').style.display='none'; return; }
+  $('autoN').textContent='最近 '+A.length+' 筆';
+  el.innerHTML=A.slice(0,autoAll?12:3).map(a=>'<div class="aRow"><span class="tm">'+esc(String(a.ts).slice(5,16))+'</span><span class="tag '+(a.level==='warn'?'mid':'self')+'">'+(LN[a.line]||'總覽')+'</span><div class="tx"><b>'+esc(a.text)+'</b>'+(a.detail?'<p>'+esc(a.detail)+'</p>':'')+'</div></div>').join('');
+  $('autoMore').style.display=A.length>3?'':'none'; $('autoMore').textContent=autoAll?'收合':'看全部';
+}
+$('autoMore').onclick=()=>{ autoAll=!autoAll; renderAuto(); };
 async function loadJobs(){
   try{ const j=await sGet('jobs'); const run=[j.ip_intel?'門牌巡檢中…':'', j.vuln_watch?'漏洞巡檢／修補中…':''].filter(Boolean).join('　'); $('sJobs').textContent=run;
     document.querySelectorAll('[data-scan]').forEach(b=>b.disabled=(b.dataset.scan==='ip'?j.ip_intel:j.vuln_watch)); return j; }catch(e){ return {}; }
@@ -779,6 +876,31 @@ document.querySelectorAll('[data-scan]').forEach(b=>b.onclick=async()=>{
 let wasBusy=false;
 setInterval(async()=>{ if(document.hidden) return; const j=await loadJobs(); const busy=!!(j.ip_intel||j.vuln_watch); if(wasBusy&&!busy){ loadAll(true); loadStatus(); VW=null; if($('m-vuln').style.display!=='none') loadVuln(); } wasBusy=busy; },8000);
 loadStatus(); loadJobs(); setInterval(()=>{ if(!document.hidden) loadStatus(); },60000);
+
+
+/* ===== AI 風險顧問：GET ai 取上次建議；POST ai 產生新建議（失敗自動退回規則版）===== */
+function renderAi(r){
+  const box=$('aiBody'), tg=$('aiProv'); if(!r||!r.advice){ tg.textContent='未解讀'; tg.className='tag self'; return; }
+  const a=r.advice, ai=r.provider==='anthropic';
+  tg.textContent=r.stale?'舊狀況的建議':(ai?'AI · '+(r.model||''):'規則版'); tg.className='tag '+(r.stale?'mid':ai?'lo':'mid');
+  box.style.opacity=r.stale?'.55':'';
+  box.innerHTML=(r.stale?'<div class="aiSum" style="margin-top:8px">以下是 '+esc((r.ts||'').slice(0,10))+' 當時的建議，之後狀況已經變了。按「請顧問解讀」重新產生。</div>':'')+'<div class="aiHead">'+esc(a.headline)+'</div><div class="aiSum">'+esc(a.summary)+'</div>'
+   +((a.actions||[]).length?'':'<div class="aiWait" style="color:var(--ok)">目前沒有需要你動手的事。</div>')
+   +'<div class="aiList">'+(a.actions||[]).map(x=>'<div class="aiAct"><div class="aiN">'+esc(x.priority)+'</div><div><div class="t">'+esc(x.what)+'<small>'+esc(x.component)+'</small></div>'
+     +'<div class="w">為什麼：'+esc(x.why)+'</div><div class="h"><b>怎麼做：</b>'+esc(x.how)+'</div></div></div>').join('')+'</div>'
+   +((a.can_wait||[]).length?'<div class="aiWait">可以先不管：'+a.can_wait.map(x=>esc(x).replace(/[。；;.]+$/,'')).join('；')+'</div>':'')
+   +'<div class="aiFoot">'+(ai?'由 '+esc(r.model)+' 解讀（已去識別化：不含 IP、路徑、使用者名稱）':'AI 暫時不可用，顯示規則版排序'+(r.fallback_reason?'（'+esc(r.fallback_reason)+'）':''))
+   +' · '+esc((r.ts||'').slice(5,16))+(r.cached?' · 快取':'')+' · 今日 '+esc(r.calls_today||0)+'/'+esc(r.daily_limit||'-')
+   +(a.dropped_by_validation?' · 驗證擋下 '+esc(a.dropped_by_validation)+' 項不合格建議':'')+'<br>AI 建議僅供參考，修補前請先看備份與相容性；系統不會自動執行。</div>';
+}
+async function loadAi(){ try{ renderAi(await sGet('ai')); }catch(e){} }
+$('aiBtn').onclick=async()=>{
+  const b=$('aiBtn'); b.disabled=true; b.textContent='解讀中…（約 10~30 秒）';
+  try{ const j=await api('ai',{refresh:true}); if(j.busy){ toast('已經在解讀了'); } else renderAi(j); }
+  catch(e){ toast('解讀失敗：'+e.message); }
+  b.disabled=false; b.textContent='重新解讀';
+};
+loadAi();
 
 /* 輪詢：只在分頁可見時每 60 秒更新 */
 function startPoll(){ clearInterval(timer); timer=setInterval(()=>{ if(!document.hidden) loadAll(false); },60000); }

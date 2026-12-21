@@ -19,6 +19,8 @@ OhmSecGuard — 只看不改的 Windows 個人電腦資安巡檢（Proxy／Click
   python secguard.py rebaseline                      全部重建基準線
 資料夾：與本檔同層的 secguard_data\
 """
+import base64
+import datetime
 import hashlib
 import shutil
 import json
@@ -28,7 +30,9 @@ import subprocess
 import sys
 import time
 
-VERSION = '1.3.0'  # 1.3.0 根憑證自動分級（實體位置/用途/Windows 自動更新事件）、排程看簽章、少見自啟動點、系統強化、空讀防呆
+VERSION = '1.5.0'  # 1.5.0 觀察名單：還不確定要不要留的排程／啟動項先列入觀察，不扣分不重複通知，有變化才提醒
+# 舊：VERSION = '1.4.0'  # 1.4.0 Defender 偵測事件自動分診（解碼被擋指令、AI 工具誤判自動降級）、排程/啟動項逐筆自動記入基準、陰影複製看是誰建的、AI 代理被當後門的規則
+# 舊：VERSION = '1.3.0'  # 1.3.0 根憑證自動分級（實體位置/用途/Windows 自動更新事件）、排程看簽章、少見自啟動點、系統強化、空讀防呆
 QUICK_CATS = ('proxy', 'winhttp', 'env_proxy', 'tool_proxy', 'hosts', 'browser', 'rootcert', 'clickfix', 'defevents', 'admin')
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, 'secguard_data')
@@ -38,7 +42,18 @@ BASELINE = os.path.join(DATA, 'baseline.json')
 REPORT = os.path.join(DATA, 'report.json')
 EVENTS = os.path.join(DATA, 'events.jsonl')
 NOTIFIED = os.path.join(DATA, 'notified.json')
-ADMIN_FACTS = os.path.join(DATA, 'admin_facts.json')
+ADMIN_FACTS_OLD = os.path.join(DATA, 'admin_facts.json')
+# v1.5.0：管理員輔助的腳本與結果放在只有管理員／系統能寫的位置；舊位置（工作資料夾）一般程式改得到，等於送出系統最高權限
+ADMIN_DIR = os.path.join(os.environ.get('ProgramData') or r'C:\ProgramData', 'OhmSecGuard')
+ADMIN_FACTS_SAFE = os.path.join(ADMIN_DIR, 'admin_facts.json')
+ADMIN_SRC = os.path.join(HERE, 'admin_collect.ps1')
+
+
+def _admin_facts_path():
+    return ADMIN_FACTS_SAFE if os.path.exists(ADMIN_FACTS_SAFE) else ADMIN_FACTS_OLD
+
+
+ADMIN_FACTS = _admin_facts_path()      # 舊名稱保留給外部讀取；引擎內部一律用 _admin_facts_path()
 BACKUPS = os.path.join(DATA, 'backups')
 NOWIN = 0x08000000  # CREATE_NO_WINDOW
 
@@ -56,6 +71,39 @@ SUSPICIOUS_ACT = [
     (r'(?i)\\(appdata\\local\\temp|users\\public|programdata)\\[^"\s]+\.(exe|ps1|js|vbs|bat|cmd)', '從暫存/公用資料夾執行程式'),
 ]
 OWN_HINTS = re.compile(r'(?i)(\\OhmSecGuard|OhmSecGuard|run_hidden\.vbs)')
+# ---- v1.4.0（2026-12-22）----
+OWN_PATH = None   # 自家資料夾：由 config.json 的 own_roots 提供（例如 ["D:\\Work\\"]）；沒設定就不會把任何被擋指令判成自家誤判
+SYS_PATH = re.compile(r'(?i)^C:\\(Windows|Program Files( \(x86\))?)\\')
+# 自家 AI 工具（Windows-MCP）下指令時固定加的開頭；Defender 的 ClickFix 模型常把這種編碼指令當成木馬
+OWN_AGENT_PREFIX = re.compile(r'(?i)^\s*\$OutputEncoding\s*=\s*\[System\.Text\.Encoding\]::UTF8;\s*\[Console\]::OutputEncoding\s*=\s*\[System\.Text\.Encoding\]::UTF8;')
+CMD_DANGER = [   # 被擋下的指令只要有這些，就不可能判成「自家誤判」
+    (r'(?i)https?://(?!127\.0\.0\.1|localhost)', '連到外部網址'),
+    (r'(?i)\b(iex|invoke-expression)\b', '直接執行下載內容（iex）'),
+    (r'(?i)(downloadstring|downloadfile|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|\bcurl\b|\bwget\b|bitsadmin|start-bitstransfer|certutil)', '會從網路下載東西'),
+    (r'(?i)frombase64string|-e(nc(odedcommand)?)?\s+[A-Za-z0-9+/=]{40,}', '指令裡還包著一層編碼'),
+    (r'(?i)add-mppreference|set-mppreference', '會改 Defender 防毒設定'),
+    (r'(?i)\b(mshta|rundll32|regsvr32|wscript|cscript)(\.exe)?\b', '用系統工具代跑程式'),
+    (r'(?i)(reg(\.exe)?\s+add|new-itemproperty|set-itemproperty).*\\run\b|schtasks(\.exe)?\s+/create|register-scheduledtask', '想把自己設成開機自動執行'),
+    (r'(?i)-w(indowstyle)?\s+h(idden)?\b', '隱藏視窗執行'),
+    (r'(?i)\b(vssadmin|diskshadow|ntdsutil|esentutl)\b|login data|cookies', '碰密碼／cookie 相關的東西'),
+    (r'(?i)\b(net\s+user|net\s+localgroup|new-localuser)\b', '新增帳號'),
+]
+# 2026-12 新手法（Microsoft 揭露）：ClickFix 進來後裝「正牌」AI 代理 OpenCode，用全部自動同意模式定時跑攻擊者的提示詞偷瀏覽器 cookie
+AGENT_IOC = [
+    (r'(?i)PDFViewerMaintenance', '與 2026-12 ClickFix 攻擊同名的排程（PDFViewerMaintenance）'),
+    (r'(?i)run-ai\.ps1|OPENCODE_CONFIG', '與 2026-12 ClickFix 攻擊相同的 AI 代理啟動腳本'),
+]
+AGENT_ABUSE = [   # 只對「不是自家」的項目檢查；自家的 claude -p 排程不受影響
+    (r'(?i)\bopencode(\.exe|\.cmd|\.ps1)?\b', 'AI 代理 OpenCode 被排成自動執行（裝正牌 AI 代理當後門的新手法）'),
+    (r'(?i)\b(claude|codex|gemini|aider|cursor-agent|goose)(\.exe|\.cmd)?\b.*(--dangerously-skip-permissions|--yolo|--full-auto|--auto-approve|--dangerously-bypass)', 'AI 代理以「全部自動同意」模式被排成自動執行'),
+]
+VSS_SYSTEM = re.compile(r'(?i)^(taskhostw|svchost|srtasks|tiworker|trustedinstaller|wbengine|vssvc|msiexec|sdclt|rstrui|systempropertiesprotection|dllhost|vc_redist[^\\]*|setup|wusa|dism)\.exe$')
+VSS_BAD = re.compile(r'(?i)^(powershell|pwsh|cmd|wmic|vssadmin|diskshadow|node|python\w*|wscript|cscript|esentutl|ntdsutil|rundll32|mshta)\.exe$')
+# 本來就會自己更新、自己掛啟動項的大廠：簽章有效＋執行檔在系統安裝資料夾（一般帳號改不了）才算；腳本直譯器（python/node…）不在此列
+TRUSTED_SIGNERS = re.compile(r'(?i)^(CN=)?"?(Google LLC|NVIDIA Corporation|Intel Corporation|Intel\(R\)[^,"]*|Advanced Micro Devices[^,"]*|Realtek Semiconductor[^,"]*|Mozilla Corporation|Apple Inc\.)')
+SAFE_DIR = re.compile(r'(?i)^"?C:\\(Program Files( \(x86\))?|Windows)\\')
+DEF_OK_ACTIONS = {'1', '2', '3', '6', '10'}   # 清除／隔離／移除／封鎖／一律封鎖
+
 CONN_ALERT = 800   # 單一行程 TCP 連線數（實際案例：惡意 node 開了約 6000 個）
 
 
@@ -196,6 +244,132 @@ def _score(findings):
     return counts, max(0, 100 - counts['alert'] * 25 - counts['warn'] * 8 - counts['info'] * 1)
 
 
+# ------------------------------------------------------------------ v1.4.0 Defender 抓到威脅：自動分診
+def decode_enc(path):
+    """把 Defender 事件裡的 -EncodedCommand（Base64 的 UTF-16）還原成看得懂的指令。事件紀錄常只留前段，被切斷也盡量解。"""
+    m = re.search(r'(?i)-e(?:nc(?:odedcommand)?)?\s+([A-Za-z0-9+/=]{16,})', path or '')
+    if not m:
+        return ''
+    b = m.group(1).rstrip('=')
+    b = b[:len(b) // 4 * 4]
+    try:
+        raw = base64.b64decode(b)
+        return raw[:len(raw) // 2 * 2].decode('utf-16-le', 'ignore').replace('\x00', '').strip()
+    except Exception:
+        return ''
+
+
+def _age_hours(ts):
+    try:
+        return (time.time() - datetime.datetime.strptime(ts, '%Y-%m-%d %H:%M:%S').timestamp()) / 3600
+    except Exception:
+        return 0
+
+
+def triage_defender(evs, own_path=None):
+    """同一次偵測的事件（1116 偵測到／1117 已處理／1118、1119 處理失敗）合成一筆並判定：
+       own_fp  自家 AI 工具的指令被誤判，Defender 已擋下 → 只記錄（info），不用人處理
+       blocked 真的可疑但 Defender 已處理完 → 72 小時內警報，之後降為注意，等人看過按「已確認」
+       active  沒有處理成功的紀錄 → 警報"""
+    evs = sorted(evs, key=lambda e: str(e.get('time', '')))
+    first, last = evs[0], evs[-1]
+    path = max((str(e.get('path') or '') for e in evs), key=len) or max((str(e.get('msg') or '') for e in evs), key=len)
+    threat = next((e.get('threat') for e in evs if e.get('threat')), '') or (re.search(r'name=([^&\s]+)', str(first.get('msg', ''))) or [None, ''])[1]
+    cmd = decode_enc(path)
+    failed = any(e.get('id') in (1118, 1119) for e in evs)
+    done = [e for e in evs if e.get('id') == 1117]
+    # 舊版收集器沒有 action/err 欄位：有 1117（已套用補救動作）就當作處理成功
+    remediated = bool(done) and not failed and all((str(e.get('action') or '3') in DEF_OK_ACTIONS) and str(e.get('err') or '0x00000000').lower() in ('0x00000000', '0') for e in done)
+    danger = [why for pat, why in CMD_DANGER if re.search(pat, cmd)] if cmd else []
+    paths = re.findall(r'[A-Za-z]:\\[^\'"\s;|<>,]+', cmd)
+    own_path = own_path or OWN_PATH
+    foreign = [p for p in paths if not (own_path and own_path.search(p)) and not SYS_PATH.search(p)]
+    own_agent = bool(cmd and OWN_AGENT_PREFIX.search(cmd))
+    why = []
+    if own_agent:
+        why.append('指令開頭是自家 AI 工具（Windows-MCP）下指令的固定格式')
+    if cmd and not danger:
+        why.append('沒有下載、執行外部內容、改防毒設定、設開機啟動這類動作')
+    if paths and not foreign:
+        why.append('用到的檔案都在自家資料夾（%s 等）' % paths[0][:60])
+    if remediated:
+        why.append('Defender 已擋下並處理完成')
+    if own_agent and cmd and not danger and not foreign and remediated:
+        verdict, level = 'own_fp', 'info'
+        title = 'Defender 擋下一筆自家 AI 工具的指令（判定誤判，不用處理）　%s' % first.get('time')
+        advice = '不用處理。Defender 的 ClickFix 模型會把「編碼過的 PowerShell 指令」當成木馬；這筆是 AI 助手自己下的指令，而且已被擋下。'
+    elif remediated:
+        verdict = 'blocked'
+        level = 'alert' if _age_hours(str(last.get('time', ''))) < 72 else 'warn'
+        title = 'Defender 擋下威脅 %s（已處理）　%s' % (threat, first.get('time'))
+        why += ['可疑點：' + x for x in danger[:3]] + (['用到自家以外的路徑：' + foreign[0][:80]] if foreign else [])
+        advice = '已被 Defender 擋下。若當時是你照網頁指示貼上指令（假驗證碼／假修復），代表遇到 ClickFix 詐騙；確認沒有其他新增的排程／啟動項後執行 python secguard.py accept defevents。'
+    else:
+        verdict, level = 'active', 'alert'
+        title = 'Defender 抓到威脅 %s，沒有處理成功的紀錄　%s' % (threat, first.get('time'))
+        why += ['可疑點：' + x for x in danger[:3]]
+        advice = '打開 Windows 安全性 › 保護歷程記錄確認處理結果，並做一次完整掃描；不確定就先斷網再查。'
+    detail = '威脅名稱：%s\n判定依據：%s' % (threat or '（未知）', '；'.join(why) or '資料不足，保守處理')
+    if cmd:
+        detail += '\n被擋的指令（已解碼%s）：%s' % ('，事件紀錄只保留前段' if len(path) > 900 else '', cmd[:420])
+    elif path:
+        detail += '\n路徑：' + path[:300]
+    return dict(verdict=verdict, level=level, title=title, detail=detail, advice=advice, cmd=cmd[:800], threat=threat)
+
+
+def triage_shadows(shadows, vss):
+    """陰影複製是誰建的：對照 VSS 事件（8231 帶呼叫的程式）與系統還原點（8194）。
+       回傳 (explained, bad, unknown)：explained＝Windows 自己建的；bad＝腳本/命令列工具建的（偷瀏覽器密碼的手法）；unknown＝查不到是誰。"""
+    def ts(s):
+        try:
+            return datetime.datetime.strptime(str(s)[:16], '%Y-%m-%d %H:%M').timestamp()
+        except Exception:
+            return None
+    evs = [(ts(e.get('time')), e) for e in _as_list(vss) if isinstance(e, dict)]
+    explained, bad, unknown = [], [], []
+    for s in shadows:
+        t = ts(s)
+        near = sorted([(abs(t - et), e) for et, e in evs if t and et and abs(t - et) <= 240], key=lambda x: x[0])
+        proc = ''
+        for _, e in near:
+            if e.get('id') == 8194:        # 系統還原點
+                proc = proc or 'System Restore'
+            elif e.get('proc'):
+                proc = e['proc']
+                break
+        name = proc.replace('/', '\\').split('\\')[-1]
+        if proc and VSS_BAD.search(name + ('' if name.lower().endswith('.exe') else '.exe')):
+            bad.append('%s ← %s' % (s, proc))
+        elif proc and (proc == 'System Restore' or VSS_SYSTEM.search(name)):
+            explained.append('%s ← %s' % (s, name))
+        else:
+            unknown.append(s + (' ← ' + proc if proc else ''))
+    return explained, bad, unknown
+
+
+def _auto_accept_items(base, findings):
+    """排程／開機啟動的新項目：自家、Microsoft 簽章、Windows 內建的逐筆自動記入基準，只留真的要人看的。"""
+    done = {}
+    if not base:
+        return done
+    for f in findings:
+        ak = f.get('auto_keys')
+        cur = (base.get('snap') or {}).get((ak or {}).get('cat'))
+        if not ak or not isinstance(cur, list):
+            continue
+        new = sorted((set(cur) | set(ak['keys'])) - set(ak.get('drop') or []))
+        if new != cur:
+            base['snap'][ak['cat']] = new
+            done[ak['cat']] = dict(add=ak['keys'], drop=ak.get('drop') or [])
+    if done:
+        shutil.copy2(BASELINE, BASELINE + '.bak_autoaccept')
+        base['updated'] = _now()
+        base.setdefault('accepted', {})['items_auto'] = _now()
+        _save(BASELINE, base)
+        _event('auto_accept_items', items=done)
+    return done
+
+
 # ------------------------------------------------------------------ v1.3.0 根憑證自動分級
 EKU_TLS = '1.3.6.1.5.5.7.3.1'   # 伺服器驗證(HTTPS 網站) → 能拿來做中間人攔截
 PHYS_NAME = {'user': '你帳號的憑證庫', 'user_policy': '帳號群組原則', 'machine': '電腦層級憑證庫(需管理員)',
@@ -275,9 +449,11 @@ def _auto_accept_roots(base, findings, snap):
 
 def analyse(d, base):
     F = []
+    WATCH = []
     cfg = _cfg()
     ioc_domains = cfg.get('hosts_must_block', IOC_DOMAINS)
     own = re.compile(cfg['own_hints']) if cfg.get('own_hints') else OWN_HINTS
+    own_path = re.compile('(?i)^(' + '|'.join(re.escape(x) for x in cfg['own_roots']) + ')') if cfg.get('own_roots') else None
 
     def add(fid, cat, level, title, detail='', fix=None, notify=False, data=None, advice='', noscore=False):
         # 防火牆通常由別家軟體負責：不列、不計分
@@ -331,6 +507,7 @@ def analyse(d, base):
                 if not ch:
                     continue
                 net = cat in ('proxy', 'winhttp', 'env_proxy', 'tool_proxy', 'dns', 'hosts')
+                trusted, hot, bad = [], False, False
                 if cat == 'rootcert':
                     # v1.3.0：逐筆分級（實體位置/用途/Windows 自動更新事件），不再只看合併視圖的 CurrentUser 字頭
                     items = triage_roots(ch, d)
@@ -352,30 +529,74 @@ def analyse(d, base):
                     # v1.3.0：新項目逐筆看「自家 / Microsoft 簽章 / 別家簽章 / 沒簽章」，可疑指令一律升級
                     added = [x[3:] for x in ch if x.startswith('新增：')]
                     src = {i.get('key'): i for i in _as_list(d.get(cat)) if isinstance(i, dict)}
-                    tags, bad = [], False
+                    tags = []
+                    wl = (((base or {}).get('watch') or {}).get(cat) or {})
+                    for k in [x for x in added if x in wl]:      # v1.5.0 觀察名單：不當成未知項目，另外列一筆
+                        it = src.get(k) or {}
+                        obs = dict(act=it.get('act') or it.get('cmd') or '', sig=it.get('sig') or '', rl=it.get('rl') or '')
+                        old = wl[k].get('obs')
+                        diff = [] if not old else ['%s：%s → %s' % (n, old.get(f, ''), obs[f]) for f, n in (('act', '執行的指令'), ('sig', '數位簽章'), ('rl', '權限層級')) if old.get(f, '') != obs[f]]
+                        who_s = (re.search(r'CN="?([^",]+)', obs['sig']) or [None, obs['sig'].partition('|')[2]])[1]
+                        base_txt = '%s\n執行：%s\n簽章：%s%s\n列入觀察：%s%s' % (k, obs['act'][:200], '有效｜' + who_s if obs['sig'].startswith('Valid') else '無有效簽章',
+                                                                       '｜以最高權限執行' if obs['rl'] == 'Highest' else '', wl[k].get('since', ''), ('｜' + wl[k]['note']) if wl[k].get('note') else '')
+                        if diff:
+                            WATCH.append(dict(id='watch_changed_' + _fp([cat, k]), level='warn', title='觀察中的項目有變化：' + k.strip('\\'), detail=base_txt + '\n變化：' + '；'.join(diff),
+                                              advice='看過沒問題 → 重新執行 watch 指令更新觀察紀錄；不放心 → 停用這個排程／啟動項', obs=None, cat=cat, key=k))
+                        else:
+                            WATCH.append(dict(id='watch_' + _fp([cat, k]), level='info', title='觀察中：' + k.strip('\\'), detail=base_txt + '\n到目前為止沒有變化。',
+                                              advice='確定是自己要的 → 接受為基準；不要了 → 停用或移除', obs=obs if not old else None, cat=cat, key=k))
+                    added = [x for x in added if x not in wl]
                     for k in added:
                         it = src.get(k) or {}
                         cmd = it.get('act') or it.get('cmd') or ''
                         st, _, who = (it.get('sig') or '').partition('|')
+                        is_own = bool(own.search(k) or own.search(cmd))
                         sus = [why for pat, why in SUSPICIOUS_ACT if re.search(pat, cmd)]
-                        if sus:
-                            tags.append('%s ← 可疑：%s' % (k, sus[0])); bad = True
-                        elif own.search(k) or own.search(cmd):
-                            tags.append(k + ' ← 白名單自家')
+                        ioc = [why for pat, why in AGENT_IOC if re.search(pat, k + ' ' + cmd)]
+                        agent = [] if is_own else [why for pat, why in AGENT_ABUSE if re.search(pat, cmd)]
+                        if ioc or agent or sus:
+                            tags.append('%s ← 可疑：%s' % (k, (ioc or agent or sus)[0])); bad = True
+                            hot = hot or bool(ioc or agent)
+                        elif is_own:
+                            tags.append(k + ' ← 白名單自家'); trusted.append(k)
                         elif st == 'Valid' and who.startswith('Microsoft'):
-                            tags.append(k + ' ← Microsoft 簽章')
+                            tags.append(k + ' ← Microsoft 簽章'); trusted.append(k)
+                        elif st == 'Valid' and TRUSTED_SIGNERS.search(who) and SAFE_DIR.search(cmd):
+                            tags.append('%s ← %s 簽章（裝在系統資料夾）' % (k, TRUSTED_SIGNERS.search(who).group(2))); trusted.append(k)
+                        elif cat == 'tasks' and (k.startswith('\\Microsoft\\Windows\\') or k.startswith('\\SoftLanding\\')) and (cmd.startswith('COM:') or not cmd):
+                            tags.append(k + ' ← Windows 內建元件'); trusted.append(k)     # 系統資料夾下、沒有外部執行檔的內建工作
                         else:
-                            tags.append('%s ← %s' % (k, ('簽章：' + who) if st == 'Valid' else '沒有有效簽章，要看一下')); bad = True
-                    lvl = 'warn' if bad else 'info'
-                    note = '（全部是白名單自家或 Microsoft 簽章程式）' if added and not bad else ''
-                    if tags:
-                        ch = tags + [x for x in ch if not x.startswith('新增：')]
+                            who_s = (re.search(r'CN="?([^",]+)', who) or [None, who])[1]      # 簽章主體只留公司名
+                            hi = '，以最高權限執行' if (it.get('rl') == 'Highest') else ''
+                            tags.append('%s ← %s%s｜%s' % (k, ('別家簽章：' + who_s) if st == 'Valid' else '沒有有效簽章，要看一下', hi, cmd[:120])); bad = True
+                    lvl = 'alert' if hot else ('warn' if bad else 'info')
+                    note = '（全部是白名單自家、Microsoft 簽章或 Windows 內建，已自動記入基準）' if added and not bad else \
+                           ('（另有 %d 個自家／Microsoft／Windows 內建項目已自動記入基準）' % len(trusted) if trusted else '')
+                    if tags or wl:
+                        shown = [t for t in tags if not any(t.startswith(k + ' ← ') for k in trusted)] if bad else tags
+                        ch = shown + [x for x in ch if not x.startswith('新增：')]
+                    if not ch:
+                        continue          # 剩下的都在觀察名單裡：不再報「跟基準線不一樣」
                 else:
                     lvl = 'warn'
                     note = ''
                 add('changed_' + cat, cat, lvl, '%s 跟基準線不一樣%s' % (CAT_NAME[cat], note), '\n'.join(ch[:30]),
                     fix='restore_proxy' if cat == 'proxy' else None, notify=(lvl != 'info'), data=ch,
                     advice='是自己改的 → 按「接受為新基準」；不是 → %s' % ('按「還原 Proxy 到基準」' if cat == 'proxy' else '看下方說明處理'))
+                if cat in ('tasks', 'autostart') and F and F[-1]['id'] == 'changed_' + cat:
+                    # scan() 會把可信的新項目逐筆記入基準；沒有可疑項目時，連「已移除」的也一起從基準拿掉（少一個啟動項不是風險）
+                    F[-1]['auto_keys'] = dict(cat=cat, keys=trusted, drop=[] if bad else [x[3:] for x in ch if x.startswith('移除：')])
+                    if not bad:
+                        F[-1]['auto'] = True
+                        F[-1]['noscore'] = True
+
+    for w in WATCH:        # v1.5.0 觀察名單：沒變化只列出（不扣分、不通知）；有變化才提醒
+        n0 = len(F)
+        add(w['id'], w['cat'], w['level'], w['title'], w['detail'], notify=(w['level'] != 'info'), advice=w['advice'], noscore=(w['level'] == 'info'))
+        if len(F) > n0:
+            F[-1]['watch'] = True
+            if w['obs']:
+                F[-1]['watch_obs'] = dict(cat=w['cat'], key=w['key'], obs=w['obs'])
 
     # ---------- v1.3.0 少見自啟動點：內容本身就不正常（不需基準線）
     pe = _as_list(d.get('persist_extra'))
@@ -469,18 +690,32 @@ def analyse(d, base):
                 advice='強制安裝的擴充功能使用者無法移除，常被用來偷 cookie/密碼。')
     # ---------- v1.2.0 Defender 設定被改／抓到威脅（事件紀錄，近 35 天、在「已確認」之後）
     ack = ((base or {}).get('ack') or {}).get('defevents') or (base or {}).get('created') or ''
+    dets = {}
     for ev in _as_list(d.get('def_events')):
         if str(ev.get('time', '')) <= ack:
             continue
         eid = ev.get('id')
+        if eid in (1116, 1117, 1118, 1119):
+            # v1.4.0：同一次偵測（1116 偵測到＋1117 已處理）合成一筆再分診，不再一個事件一筆警報
+            key = ev.get('det') or (re.search(r'threatid=(\d+)', str(ev.get('msg', ''))) or [None, ''])[1] + '|' + str(ev.get('time', ''))[:13]
+            dets.setdefault(key, []).append(ev)
+            continue
         if eid == 5007:
             ttl, lvl = 'Defender 設定被修改（排除清單／關閉防護）', 'alert'
-        elif eid in (5001, 5010, 5012):
-            ttl, lvl = 'Defender 防護被關閉（事件 %s）' % eid, 'alert'
         else:
-            ttl, lvl = 'Defender 抓到威脅（事件 %s）' % eid, 'alert'
+            ttl, lvl = 'Defender 防護被關閉（事件 %s）' % eid, 'alert'
         add('defev_%s' % ev.get('rec'), 'defevents', lvl, '%s　%s' % (ttl, ev.get('time')), ev.get('msg', ''), notify=True,
             advice='竊密程式常見第一步就是把自己加進 Defender 排除清單。不是你改的 → 立即排查；確認沒事 → python secguard.py accept defevents。')
+    for key, evs in dets.items():
+        t = triage_defender(evs, own_path)
+        n0 = len(F)
+        add('defdet_%s' % min(int(e.get('rec') or 0) for e in evs), 'defevents', t['level'], t['title'], t['detail'],
+            notify=(t['level'] != 'info'), advice=t['advice'], data=[t['verdict'], key])
+        if len(F) > n0:
+            F[-1]['verdict'] = t['verdict']
+            if t['verdict'] == 'own_fp':
+                F[-1]['auto'] = True          # 自動分診完成：資安中心的「自動處理紀錄」會記一筆
+                F[-1]['auto_note'] = '被擋的指令：' + OWN_AGENT_PREFIX.sub('', t['cmd']).strip()[:200]
 
     # ---------- v1.2.1 Defender 被群組原則關閉（惡意程式常寫 Policies\Windows Defender 的 Disable* 值）
     for k, v in (d.get('def_policy') or {}).items():
@@ -536,7 +771,27 @@ def analyse(d, base):
         add('collector_err', 'system', 'info', '有 %d 項資料這輪沒讀到（下一輪會再試）' % len(errs), '\n'.join(e[:200] for e in errs))
 
     # ---------- 管理員輔助（Defender 排除清單、隱藏排程）
-    af = _load(ADMIN_FACTS, None)
+    af = _load(_admin_facts_path(), None)
+    safe = os.path.exists(ADMIN_FACTS_SAFE)
+    if af and not safe:
+        add('admin_helper_old', 'system', 'warn', '管理員輔助還裝在舊位置：系統最高權限會去執行一支一般程式就改得到的腳本',
+            '任何程式只要改那支腳本，下次排程執行時就拿到系統最高權限。新版把腳本與結果放進只有管理員能寫的 %ProgramData%\\OhmSecGuard。',
+            advice='以系統管理員重新執行安裝腳本一次（會跳 UAC）')
+    if safe:
+        try:
+            h = lambda p: hashlib.sha256(open(p, 'rb').read()).hexdigest()
+            if h(os.path.join(ADMIN_DIR, 'admin_collect.ps1')) != h(ADMIN_SRC):
+                add('admin_helper_diff', 'system', 'info', '管理員輔助腳本與原始檔內容不同（有新版還沒安裝，或其中一邊被改過）',
+                    '受保護位置：%s\\admin_collect.ps1　原始檔：%s' % (ADMIN_DIR, ADMIN_SRC), noscore=True, advice='確認原始檔是你要的版本後，重新執行安裝腳本')
+        except OSError:
+            pass
+        if af and _age_hours(str(af.get('ts', ''))) > 24 * 4:
+            add('admin_helper_stale', 'system', 'warn', '管理員輔助 %d 天沒有回報（排程可能停了）' % (_age_hours(str(af.get('ts', ''))) / 24), '', advice='重新執行安裝腳本')
+        pv = _as_list((af or {}).get('priv_user_tasks'))
+        if pv:
+            add('priv_user_tasks', 'harden', 'info', '%d 個高權限排程執行的檔案放在一般程式改得到的位置' % len(pv),
+                '\n'.join(x.replace('|', '｜') for x in pv[:20]) + '\n這些檔案被改掉，改的人就拿到該排程的權限。能不用最高權限就不要用；一定要用就把檔案放進受保護的資料夾。',
+                noscore=True, advice='逐一確認是否真的需要最高權限')
     if af:
         for ex in _as_list(af.get('excl_path')) + _as_list(af.get('excl_process')) + _as_list(af.get('excl_ext')):
             ex = _clean(str(ex))
@@ -556,9 +811,25 @@ def analyse(d, base):
                 continue
             add('wmi_' + _fp(w), 'admin', 'alert', 'WMI 事件訂閱常駐（無檔案型後門常用）', str(w)[:400], notify=True)
         sh = _as_list(af.get('shadows'))
-        if len(sh) >= 4:
-            add('shadows', 'admin', 'warn', '近 35 天建立了 %d 個磁碟陰影複製' % len(sh), '、'.join(sh[-12:]) +
-                '\n實際案例：竊密程式每 1～2 天建一次陰影複製來偷被鎖住的瀏覽器密碼/cookie；若不是系統還原點造成的要查。', notify=True)
+        if sh:
+            # v1.4.0：不再只數個數，改看「是誰建的」（VSS 事件帶呼叫的程式）。快速巡檢沒有這份資料時沿用上次完整巡檢的。
+            vss = d.get('vss_events')
+            if vss is None:
+                vss = ((_load(REPORT, {}) or {}).get('raw') or {}).get('vss_events')
+            ok_, bad_, unk_ = triage_shadows(sh, vss)
+            if bad_:
+                add('shadows_bad', 'admin', 'alert', '有腳本／命令列工具自己建立磁碟陰影複製（%d 次）' % len(bad_), '\n'.join(bad_[-12:]) +
+                    '\n陰影複製可以繞過鎖定，讀到瀏覽器的密碼／cookie 資料庫；實際案例：竊密程式每 1～2 天建一次。', notify=True,
+                    advice='不是你自己跑的備份工具 → 查出是哪支程式並停用')
+            if len(unk_) >= 4:
+                add('shadows', 'admin', 'warn', '近 35 天有 %d 個磁碟陰影複製查不到是誰建的' % len(unk_), '、'.join(unk_[-12:]) +
+                    ('\n另有 %d 個確認是 Windows 自己建的（系統還原／更新）。' % len(ok_) if ok_ else '') +
+                    '\n若不是系統還原點或備份軟體造成的要查。', notify=True)
+            elif ok_ and not bad_:
+                add('shadows_ok', 'admin', 'info', '近 35 天 %d 個磁碟陰影複製都是 Windows 自己建的（系統還原／更新）' % len(ok_),
+                    '\n'.join(ok_[-12:]), noscore=True, advice='不用處理')
+                if F and F[-1]['id'] == 'shadows_ok':
+                    F[-1]['auto'] = True
     else:
         add('admin_helper', 'system', 'info', '管理員輔助還沒裝（看不到 Defender 排除清單）',
             '以系統管理員執行 install_admin_ADMIN.ps1 一次 → 之後每月由 SYSTEM 只讀抓排除清單/隱藏排程/WMI/陰影複製。')
@@ -708,6 +979,14 @@ def scan(do_notify=True):
     else:
         _extend_baseline(base, snap, d)
         _auto_accept_roots(base, findings, snap)
+        _auto_accept_items(base, findings)
+        # 觀察名單第一次看到時，把當下的樣子（指令／簽章／權限）記下來，之後拿來比
+        wo = [f['watch_obs'] for f in findings if f.get('watch_obs')]
+        for o in wo:
+            base.setdefault('watch', {}).setdefault(o['cat'], {}).setdefault(o['key'], {})['obs'] = o['obs']
+        if wo:
+            base['updated'] = _now()
+            _save(BASELINE, base)
     order = {'alert': 0, 'warn': 1, 'info': 2, 'ok': 3}
     findings.sort(key=lambda f: (order.get(f['level'], 9), f['cat']))
     sent = _notify(findings) if do_notify else []
@@ -720,10 +999,10 @@ def scan(do_notify=True):
                         tasks_n=len(_as_list(d.get('tasks'))), timing=d.get('timing'),
                         browser_policy=d.get('browser_policy'), def_policy=d.get('def_policy'), rootcerts_n=len(_as_list(d.get('rootcerts'))),
                         runmru_n=len(_as_list(d.get('runmru'))), def_events_n=len(_as_list(d.get('def_events'))),
-                        admin=_load(ADMIN_FACTS, None), autostart=d.get('autostart'), errors=d.get('errors'),
-                        persist_extra=d.get('persist_extra'), hardening=d.get('hardening'), rootcert_events=d.get('rootcert_events')),
+                        admin=_load(_admin_facts_path(), None), autostart=d.get('autostart'), errors=d.get('errors'),
+                        persist_extra=d.get('persist_extra'), hardening=d.get('hardening'), rootcert_events=d.get('rootcert_events'), vss_events=d.get('vss_events')),
                baseline=dict(created=base.get('created'), updated=base.get('updated'), accepted=base.get('accepted', {})),
-               admin_helper=os.path.exists(ADMIN_FACTS), extras=extras(), notified=sent)
+               admin_helper=os.path.exists(_admin_facts_path()), extras=extras(), notified=sent)
     _save(REPORT, rep)
     if [f['id'] for f in prev.get('findings', [])] != [f['id'] for f in findings]:
         _event('findings_changed', counts=counts, ids=[f['id'] for f in findings if f['level'] != 'info'])
@@ -758,6 +1037,22 @@ def quick_scan():
     _save(REPORT, rep)
     _event('quick', counts=counts)
     return rep
+
+
+def watch(cat, key, note='', remove=False):
+    """把一個排程／開機啟動項列入觀察（還不確定要不要留）：不扣分、不重複通知，指令／簽章／權限有變化才提醒。"""
+    if cat not in ('tasks', 'autostart'):
+        raise ValueError('觀察名單只支援 tasks（排程）與 autostart（開機啟動）')
+    base = _load(BASELINE, None) or dict(created=_now(), snap={})
+    wl = base.setdefault('watch', {}).setdefault(cat, {})
+    if remove:
+        wl.pop(key, None)
+    else:
+        wl[key] = dict(since=_now(), note=note[:200])      # 重新執行＝以現在的樣子重新開始觀察
+    base['updated'] = _now()
+    _save(BASELINE, base)
+    _event('unwatch' if remove else 'watch', cat=cat, key=key, note=note)
+    return dict(ok=True, cat=cat, key=key, watching=not remove)
 
 
 def accept(cat):
@@ -855,7 +1150,7 @@ def write_html():
 
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else 'scan'
-    if cmd in ('scan', 'quick', 'accept', 'fix', 'rebaseline') and '--escaped' not in argv and _packaged():
+    if cmd in ('scan', 'quick', 'accept', 'fix', 'rebaseline', 'watch', 'unwatch') and '--escaped' not in argv and _packaged():
         return _escape_and_rerun(argv)
     argv = [a for a in argv if a != '--escaped']
     if cmd == 'scan':
@@ -870,6 +1165,8 @@ def main(argv):
             print('quick', r.get('quick_ts'), r['counts'], [f['id'] for f in r['findings']])
     elif cmd == 'accept':
         print(json.dumps(accept(argv[2]), ensure_ascii=False))
+    elif cmd in ('watch', 'unwatch'):      # watch tasks "\\某排程" "備註"
+        print(json.dumps(watch(argv[2], argv[3], ' '.join(argv[4:]), remove=(cmd == 'unwatch')), ensure_ascii=False))
     elif cmd == 'fix':
         print(json.dumps(fix(argv[2]), ensure_ascii=False))
     elif cmd == 'html':

@@ -19,6 +19,51 @@
 
 ---
 
+## 1.8.0：觀察名單與管理員輔助加固
+
+- 不確定要不要留的排程或開機啟動項，可以先 `python pc/secguard.py watch tasks "\\排程名稱" "備註"` 列入觀察：不扣分、不洗通知，有變化才提醒。
+- 管理員輔助改裝到 `%ProgramData%\OhmSecGuard`（只有管理員能寫）。舊版的裝法等於讓任何程式都能借它拿到系統最高權限——如果你裝過舊版，請以系統管理員重新執行一次 `pc/install_admin_ADMIN.ps1`。
+
+## 1.7.0：對外服務自動盤點
+
+「哪些服務算對外」如果靠手寫清單，一定會過期：之後新加的服務沒人記得回來登記，它的漏洞就被算成不對外。把門牌（反向代理）的程式或設定檔填進 `gateway_files`，引擎會自己找出實際轉出去的埠、對照是哪支程式在聽，沒登記的自動納入。我們自己第一次跑，就多找到一個 Python 服務和一個 Node 專案，對外漏洞從 12 筆變 91 筆、其中 4 個是嚴重等級。
+
+```bash
+python core/exposure.py discover     # 看盤點到什麼
+```
+
+## 1.6.0：修好的不准悄悄壞回去
+
+實際發生的事：修好嚴重漏洞兩天後，有人在同一個 Python 裝了別的套件，pip 為了滿足它的版本上限，把修好的 Pillow 悄悄降回有漏洞的版本。沒有任何錯誤訊息，燈號就這樣黃了 49 天、再紅 10 天。
+
+所以這一版做三件事：
+
+- **自己修回來，並說是誰降的。** 驗證過的版本會記成底線；被降版後下一次巡檢自動修回，介面寫明「10-24 07:37 安裝 fastembed 0.9.0 時被一起換掉」。宣告不支援新版的套件會實際載入測過，壞了就整個退回。
+- **自己分辨警報。** Defender 把 AI 助手下的編碼指令當成 ClickFix 木馬擋下時，引擎會把指令解碼出來看：是自家工具、沒有危險動作、只碰自家資料夾 → 記錄即可；不是 → 照樣警報。排程、開機啟動、陰影複製也改成逐筆看「是誰的」，只留真的要人看的。
+- **做過的事講出來。** 總覽多了「自動處理紀錄」與「燈號持續多久」；連續 3 天不是綠燈會提醒一次，不讓紅燈默默掛著。
+
+漏洞也不再只看嚴重度：加上 CISA KEV（已有人在利用）與 EPSS（被利用機率）排出「現在修／盡快／排後面」；KEV 會比對版本，早就更新過的瀏覽器不會再被列出來。
+
+```bash
+python core/vuln_watch.py floor                    # 看目前的已驗證底線
+python core/vuln_watch.py floor pillow 13.0.0 "跑過功能測試"   # 手動標記一個驗證過的版本
+python core/vuln_watch.py why pillow               # 它什麼時候被裝進來、跟誰一起
+python pc/selftest_triage.py                       # 自動分診的離線測試（19 例）
+```
+
+---
+
+## AI 風險顧問（選填）
+
+漏洞清單通常是一排 CVE 編號，看完還是不知道先做什麼。開啟後，總覽下方會多一張卡：**先做哪幾件事、為什麼、怎麼做**，用白話寫給非資安人員。
+
+- **AI 只建議，不動手**：比對、評分、自動修補全是規則程式；AI 只負責排序與解釋。
+- **去識別化**：只上送元件名稱、版本、公開 CVE／KEV 資料和分數；路徑、使用者名稱、IP、訪客紀錄都不送。
+- **輸出要驗證**：元件必須真的出現在輸入、CVE 不可憑空出現、危險指令字樣直接丟掉；驗證不過就退回規則版。
+- **沒有 AI 也能用**：沒金鑰、額度用完、網路掛掉都自動退回規則版排序。
+- 設定：`config.json` 加 `ai` 區塊（見 `config.example.json`），金鑰用環境變數 `ANTHROPIC_API_KEY` 或 `ai.key_file` 指向的檔案。只用標準函式庫。
+- 指令：`python core/ai_advisor.py --dry` 只看「會送出去的內容」；`python core/ai_advisor.py --refresh` 重新解讀。
+
 ## 為什麼做這個
 
 一人公司把網站從自己電腦經 tunnel 開給外面看。某天台灣駭客年會發了 PHP2Shell（CVSS 9.2）重大漏洞警示，真正想知道的是：
@@ -42,7 +87,8 @@ OhmShield/
 │  ├─ shield_status.py  三條線合成總分／燈號／待處理
 │  ├─ shield_api.py     /api/shield/* 唯一實作（兩個入口都呼叫它）
 │  ├─ shield_common.py  設定、檔案鎖、封鎖清單
-│  └─ selftest.py       17 個情境，不連網
+│  ├─ ai_advisor.py     AI 風險顧問（選填；只建議、不動手）
+│  └─ selftest.py       48 個情境，不連網
 ├─ pc/             電腦線（原 OhmSecGuard）：secguard.py＋PowerShell 收集器，詳見 pc/README_SecGuard.md
 ├─ ui/shield.html   唯一的介面頁
 ├─ app/             桌面視窗程式外殼（pywebview＋常駐圖示，打包成 exe）
@@ -99,7 +145,7 @@ powershell -ExecutionPolicy Bypass -File install_tasks.ps1   # 每月全掃＋�
 git clone https://github.com/junglin830/OhmShield
 cd OhmShield
 cp config.example.json config.json         # 改成你的路徑
-python core/selftest.py                      # 17/17
+python core/selftest.py                      # 48/48
 python core/ip_intel.py run                  # 寫 ip_notes.json、封鎖惡意
 python core/vuln_watch.py run --patch        # 漏洞盤點＋安全修補
 python core/shield_status.py                 # 印出總分與待處理
@@ -146,11 +192,13 @@ JSON Lines，一行一個請求：
 | `scan_root` / `scan_skip_regex` | 要掃 `.venv`、`package-lock.json` 的根目錄；要略過的大資料夾 |
 | `notify_command` | 有修不掉的新嚴重漏洞或新的 KEV 時執行（訊息附在最後一個參數） |
 | `secguard_report` | OhmSecGuard 的 `report.json`，讓「電腦」這條線算進總分 |
-| `status_file` / `lock_dir` | 總狀態檔、鎖檔資料夾 |
+| `status_file` / `lock_dir` | 總狀態檔、鎖檔資料夾（走勢、自動處理紀錄、底線也放在狀態檔旁邊） |
+| `gateway_files` | 門牌（反向代理）的程式或設定檔；填了就自動盤點對外服務，不用再手動維護 `exposed_services`（手寫的仍然有效） |
+| `verified_floors` / `epss_threshold` | 已驗證底線的檔案位置；被利用機率達多少且嚴重度高就排「現在修」（預設 0.088）。都可省略 |
 
 ## 資料來源與隱私
 - RDAP：[rdap.org](https://rdap.org)；只存組織名，不存個人聯絡人。
-- 漏洞：[OSV.dev](https://osv.dev)、[CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog)。
+- 漏洞：[OSV.dev](https://osv.dev)、[CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog)、[FIRST EPSS](https://www.first.org/epss/)（被利用機率）、[NVD](https://nvd.nist.gov)（KEV 的受影響版本範圍）。送出去的只有 CVE 編號。
 - 所有結果都存在你自己的機器上，不上傳任何訪客資料。
 
 ## English summary

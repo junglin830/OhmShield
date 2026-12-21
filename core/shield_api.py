@@ -15,13 +15,17 @@ OhmShield 唯一的 API 實作。視窗程式（app/ 的本機伺服器）和 OS
   POST unblock     {"ip"}
   POST scan        {"target": "ip" | "vuln"}
   POST patch       {}        漏洞巡檢＋安全自動修補
+  GET  actions     自動處理紀錄（資安中心自己做了什麼；?n=筆數）
+  GET  history     分數與燈號走勢
+  GET  ai          AI 風險顧問上次的建議（快取；沒有就回 {"ok":true,"advice":null}）
+  POST ai          {"refresh":bool}  產生／更新 AI 白話建議（core/ai_advisor.py；失敗自動退回規則版）
 權限由外殼負責（視窗程式：本機 token；網頁入口：你自己的登入驗證）。 MIT License.
 """
 import os, sys, json
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from shield_common import CFG, ROOT, load_json, block_ip, unblock_ip, valid_ip, spawn, Lock
 
-VERSION = "1.0.0"
+VERSION = "1.2.0"
 UI_FILE = os.path.join(ROOT, "ui", "shield.html")
 
 
@@ -85,8 +89,18 @@ def handle(method, path, query=None, body=None):
                 return _json({"ok": True, "report": load_json(CFG["secguard_report"], None)})
             if path == "jobs":
                 return _json({"ip_intel": Lock("ip_intel", stale=1800).held(), "vuln_watch": Lock("vuln_watch", stale=3 * 3600).held()})
+            if path == "actions":      # 資安中心自己做了什麼（最近 N 筆）
+                from shield_common import read_actions
+                return _json({"ok": True, "actions": read_actions(min(int(query.get("n", 50) or 50), 400))})
+            if path == "history":      # 分數走勢
+                import shield_status
+                from shield_common import data_file
+                return _json({"ok": True, "history": shield_status._rows(data_file("score_history.jsonl"))[-2000:]})
             if path == "version":
                 return _json({"api": VERSION})
+            if path == "ai":
+                import ai_advisor
+                return _json(ai_advisor.cached() or {"ok": True, "advice": None})
         elif method == "POST":
             b = body or {}
             if path == "block":
@@ -113,6 +127,15 @@ def handle(method, path, query=None, body=None):
                 else:
                     return _json({"ok": False, "error": "target 只能是 ip 或 vuln"}, 400)
                 return _json({"ok": True, "started": t})
+            if path == "ai":
+                import ai_advisor
+                lk = Lock("ai_advice", stale=180)
+                if not lk.acquire():
+                    return _json({"ok": True, "busy": True})
+                try:
+                    return _json(ai_advisor.advise(refresh=bool(b.get("refresh"))))
+                finally:
+                    lk.release()
             if path == "patch":
                 if Lock("vuln_watch", stale=3 * 3600).held():
                     return _json({"ok": True, "busy": True})

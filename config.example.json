@@ -26,6 +26,9 @@
   "notify_command": null,
   "secguard_report": "pc/secguard_data/report.json",
   "status_file": "data/shield_status.json",
+  "verified_floors": "data/verified_floors.json",
+  "epss_threshold": 0.088,
+  "_floors_doc": "verified_floors：修過並驗證過的版本底線，被別的安裝降版會自動修回。epss_threshold：被利用機率（EPSS）達到多少、且嚴重度高，就排成「現在修」。兩個都可省略。",
   "lock_dir": "data/.locks",
   "ui_links": {},
   "exposed_services": [
@@ -43,5 +46,15 @@
       ]
     }
   ],
-  "exposed_envs": []
+  "exposed_envs": [],
+  "gateway_files": [],
+  "_gateway_doc": "gateway_files（選填）：你的反向代理／門牌伺服器的程式或設定檔（例如 D:\\my-site\\server.py、nginx.conf）。填了之後，引擎會從裡面找出實際轉出去的本機埠，對照是哪支程式在聽，沒登記在 exposed_services 的自動納入對外判定。",
+  "ai": {
+    "_doc": "AI 風險顧問（選填）。不設金鑰也能用，會自動退回規則版。金鑰請放環境變數 ANTHROPIC_API_KEY，或把檔案路徑填在 key_file；不要把金鑰寫進這個檔。",
+    "model": "claude-haiku-5-5",
+    "key_file": null,
+    "daily_limit": 400,
+    "cache_hours": 6,
+    "min_refresh_sec": 60
+  }
 }

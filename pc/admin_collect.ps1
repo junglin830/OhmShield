@@ -1,7 +1,9 @@
 # OhmSecGuard admin helper (runs as SYSTEM via task OhmSecGuard_Admin). READ-ONLY.
 # Writes Defender exclusions to secguard_data\admin_facts.json for the user-level scanner.
 $ErrorActionPreference = 'SilentlyContinue'
-$out = Join-Path $PSScriptRoot 'secguard_data\admin_facts.json'
+# v1.5.0: this script is installed to %ProgramData%\OhmSecGuard (writable by Administrators/SYSTEM only) and writes its result next to itself.
+# Never point the SYSTEM task at a copy inside a user-writable folder.
+$out = Join-Path $PSScriptRoot 'admin_facts.json'
 $p = Get-MpPreference
 $o = [ordered]@{
   ts = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
@@ -30,6 +32,20 @@ foreach ($cls in 'CommandLineEventConsumer','ActiveScriptEventConsumer') {
 $o.wmi_persist = @($wmi)
 $since = (Get-Date).AddDays(-35)
 $o.shadows = @(Get-CimInstance Win32_ShadowCopy -ErrorAction SilentlyContinue | Where-Object { $_.InstallDate -gt $since } | ForEach-Object { $_.InstallDate.ToString('yyyy-MM-dd HH:mm') })
+# v1.5.0: SYSTEM / highest-privilege tasks whose program or script sits where normal programs can write.
+# Anyone who can edit that file gets the task's privileges the next time it runs (privilege-escalation path).
+$priv = @()
+Get-ScheduledTask | Where-Object { $_.Principal.RunLevel -eq 'Highest' -or [string]$_.Principal.UserId -match '^(SYSTEM|S-1-5-18|NT AUTHORITY\\SYSTEM)$' } | ForEach-Object {
+  $tn = $_.TaskPath + $_.TaskName; $tu = [string]$_.Principal.UserId
+  foreach ($a in $_.Actions) {
+    if (-not $a.Execute) { continue }
+    $line = [Environment]::ExpandEnvironmentVariables(([string]$a.Execute + ' ' + [string]$a.Arguments))
+    foreach ($m in [regex]::Matches($line, '[A-Za-z]:\\[^"<>|\r\n]+?\.(exe|ps1|bat|cmd|vbs|js|py|pyw|dll)', 'IgnoreCase')) {
+      if ($m.Value -notmatch '^(?i)(C:\\Windows\\|C:\\Program Files( \(x86\))?\\|C:\\ProgramData\\(Microsoft|OhmSecGuard)\\)') { $priv += ($tn + '|' + $tu + '|' + $m.Value) }
+    }
+  }
+}
+$o.priv_user_tasks = @($priv | Select-Object -Unique | Select-Object -First 60)
 New-Item -ItemType Directory -Force -Path (Split-Path $out) | Out-Null
 $json = $o | ConvertTo-Json -Depth 4
 [IO.File]::WriteAllText($out + '.tmp', $json, (New-Object System.Text.UTF8Encoding($false)))

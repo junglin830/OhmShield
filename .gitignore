@@ -25,3 +25,8 @@ pc/secguard_data/
 pc/config.json
 pc/__pycache__/
 *.bak_*
+# 內部用：驗收截圖、內部工具備份、海報、綁定特定環境的腳本與文件
+_dev/
+docs_*/
+防護清單*.md
+core/api_abuse_watch.py

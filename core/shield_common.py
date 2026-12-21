@@ -133,6 +133,48 @@ def pid_alive(pid):
         return False
 
 
+def data_file(name):
+    """狀態檔旁邊的資料檔（歷史、自動處理紀錄、底線…）"""
+    return os.path.join(os.path.dirname(CFG["status_file"]), name)
+
+
+def log_action(line, text, detail="", level="info"):
+    """資安中心「自己做了什麼」的紀錄（一行一筆 JSON）。介面的自動處理紀錄讀這裡，讓人不用問也知道它做過什麼。
+    line：web／vuln／pc／shield。只留最近 400 筆。"""
+    p = data_file("actions.jsonl")
+    rec = {"ts": now_s(), "line": line, "level": level, "text": str(text)[:160], "detail": str(detail or "")[:400]}
+    try:
+        with Lock("actions", timeout=5, stale=60):
+            rows = []
+            if os.path.exists(p):
+                with open(p, encoding="utf-8") as f:
+                    rows = [l for l in f.read().splitlines() if l.strip()]
+            if rows:
+                try:
+                    last = json.loads(rows[-1])
+                    if last.get("text") == rec["text"] and last.get("detail") == rec["detail"]:
+                        return last          # 同一件事不重複記
+                except Exception:
+                    pass
+            rows = rows[-399:] + [json.dumps(rec, ensure_ascii=False)]
+            tmp = p + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write("\n".join(rows) + "\n")
+            os.replace(tmp, p)
+    except Exception:
+        pass
+    return rec
+
+
+def read_actions(n=12):
+    try:
+        with open(data_file("actions.jsonl"), encoding="utf-8") as f:
+            rows = [json.loads(l) for l in f.read().splitlines() if l.strip()]
+        return rows[-n:][::-1]
+    except Exception:
+        return []
+
+
 def valid_ip(ip):
     try:
         ipaddress.ip_address((ip or "").strip())

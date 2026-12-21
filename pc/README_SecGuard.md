@@ -76,3 +76,17 @@ python selftest.py                     # 在記憶體裡模擬 16 種攻擊，�
 ## 授權
 
 MIT
+
+## 1.4.0：自動分診
+
+- **Defender 偵測事件**：1116／1117／1118／1119 合成一筆，`-EncodedCommand` 解碼後判定。AI 助手工具下的指令、沒有危險動作、只碰 `config.json` 的 `own_roots`、且 Defender 已擋下 → 只記錄；否則照樣警報（72 小時後降為注意）。沒設 `own_roots` 不會自動判成誤判。
+- **排程／開機啟動**：白名單自家、Microsoft 簽章、Windows 內建元件、大廠簽章且裝在系統資料夾的新項目逐筆自動記入基準，只留要人看的。
+- **陰影複製**：看 VSS 事件裡是哪支程式建的；腳本或命令列工具建的才警報。
+- **AI 代理被當後門**：`PDFViewerMaintenance`、`run-ai.ps1`、`OPENCODE_CONFIG`、非白名單的 OpenCode／全部自動同意模式的 AI 代理被排成自動執行 → 警報。
+- 離線測試：`python selftest_triage.py`（19 例，不需要 Windows）。
+
+## 1.5.0：觀察名單、管理員輔助加固
+
+- `python secguard.py watch tasks "\\排程名稱" "備註"`：列入觀察，不扣分、不重複通知，指令／簽章／權限有變化才提醒；`unwatch` 取消。
+- `install_admin_ADMIN.ps1` v2：腳本與結果改放 `%ProgramData%\OhmSecGuard`（只有管理員能寫），排程每天一次。**裝過舊版請以系統管理員重新執行一次**，否則任何程式改掉工作資料夾裡那支腳本就能拿到系統最高權限。
+- 管理員輔助多回報一項：以 SYSTEM 或最高權限執行、但檔案放在一般程式改得到位置的排程。
