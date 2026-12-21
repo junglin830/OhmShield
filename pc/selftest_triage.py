@@ -72,6 +72,25 @@ CASES += [
     ('觀察名單：指令變了 → 提醒', _run([dict(_T, act='powershell -w hidden -c x')], '\\Foo Startup', _OBS), [('watch_changed', 'warn', False)]),
     ('觀察名單：簽章失效 → 提醒', _run([dict(_T, sig='HashMismatch|')], '\\Foo Startup', _OBS), [('watch_changed', 'warn', False)]),
 ]
+
+
+def _kept(task):      # 1.5.1 已決定保留：不扣分、標記 kept（總狀態不再列待辦），有變化照樣提醒
+    base = {'created': '2020-01-01 00:00:00', 'snap': {'tasks': [], 'autostart': []},
+            'watch': {'tasks': {'\\Foo Startup': {'since': '2026-01-01 00:00:00', 'keep': True, 'decided': '2026-01-02 00:00:00', 'obs': _OBS}}}}
+    F, _ = S.analyse({'tasks': [task], 'autostart': [], 'proxy': {}}, base)
+    return [(f['level'], bool(f.get('noscore')), bool(f.get('kept')), f['title'][:5]) for f in F if f['cat'] == 'tasks']
+
+
+_PV = ['\\Old|me|C:\\Users\\x\\py.exe', '\\Old|me|E:\\w\\a.py', '\\Live|me|D:\\Work\\b.vbs']
+_pt = S._priv_tasks(_PV, [{'key': '\\Old', 'state': 'Disabled'}, {'key': '\\Live', 'state': 'Ready'}])
+CASES += [
+    ('已決定保留：沒變化 → 不扣分、不列待辦', _kept(_T), [('info', True, True, '已保留、持')]),
+    ('已決定保留：指令變了 → 照樣提醒', _kept(dict(_T, act='cmd /c evil.bat')), [('warn', False, True, '保留的項目')]),
+    ('高權限排程：同一排程多個檔案算一筆、已停用另外標出', _pt[0], '1 個高權限排程執行的檔案放在一般程式改得到的位置（另有 1 個已停用）'),
+    ('高權限排程：明細把在用的排前面', _pt[1].split('\n')[0].startswith('Live：') and 'Old（已停用）：' in _pt[1], True),
+    ('高權限排程：只剩已停用的 → 換標題', S._priv_tasks(_PV[:2], [{'key': '\\Old', 'state': 'Disabled'}])[0], '1 個已停用的高權限排程指向一般程式改得到的檔案'),
+    ('高權限排程：沒有資料 → 不產生發現', S._priv_tasks([], []), None),
+]
 fail = 0
 for name, got, want in CASES:
     ok = got == want

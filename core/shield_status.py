@@ -9,7 +9,7 @@ import os, sys, json, time, datetime, subprocess
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from shield_common import CFG, load_json, save_json, now_s, Lock, log_action, read_actions, data_file
 
-VERSION = "1.5.0"   # 1.5.0：觀察中項目與高權限排程建議進待辦、對外高風險漏洞講明套件與來源。 1.4.0：對外服務自動盤點的結果進待辦。 1.3.0：燈號持續多久、分數走勢、自動處理紀錄、修補回歸與 KEV 精準判定進待辦、電腦線過期自檢、久未轉綠提醒
+VERSION = "1.5.1"   # 1.5.1：已決定保留的項目不列待辦。 1.5.0：觀察中項目與高權限排程建議進待辦、對外高風險漏洞講明套件與來源。 1.4.0：對外服務自動盤點的結果進待辦。 1.3.0：燈號持續多久、分數走勢、自動處理紀錄、修補回歸與 KEV 精準判定進待辦、電腦線過期自檢、久未轉綠提醒
 LAMP = {"green": "綠燈", "yellow": "黃燈", "red": "紅燈"}
 ESCALATE_AFTER_DAYS = 3     # 連續幾天不是綠燈、而且有警報級待辦，才提醒一次
 ESCALATE_EVERY_DAYS = 7     # 之後每隔幾天再提醒（不洗版）
@@ -132,13 +132,16 @@ def build(write=True):
         lines["pc"] = {"score": pc if isinstance(pc, (int, float)) else None, "last_run": sg.get("ts", ""), "quick_run": sg.get("quick_ts", ""),
                        "alerts": (sg.get("counts") or {}).get("alert", 0), "warns": (sg.get("counts") or {}).get("warn", 0),
                        "auto_triaged": sum(1 for f in sg.get("findings", []) or [] if f.get("auto")),
-                       "watching": sum(1 for f in sg.get("findings", []) or [] if f.get("watch"))}
+                       "watching": sum(1 for f in sg.get("findings", []) or [] if f.get("watch") and not f.get("kept")),
+                       "kept": sum(1 for f in sg.get("findings", []) or [] if f.get("kept"))}
         for f in sg.get("findings", []) or []:
             if f.get("level") in ("alert", "warn") and not f.get("noscore"):  # 防火牆等不計分項不進待辦
                 first = (f.get("detail") or "").split("\n")[0].strip()
                 # 「跟基準線不一樣」這種標題太籠統：把第一筆實際內容帶上，待辦一眼看得懂是什麼
                 todo.append({"line": "pc", "level": f["level"], "text": f.get("title", "") + (("：" + first[:110]) if str(f.get("id", "")).startswith("changed_") and first else "")})
         for f in sg.get("findings", []) or []:      # 觀察名單：沒變化也列一行，讓人知道它還在被看著
+            if f.get("kept") and f.get("level") == "info":
+                continue                            # 已決定保留、沒有變化：不是待辦
             if f.get("watch") and f.get("level") == "info":
                 todo.append({"line": "pc", "level": "info", "text": f.get("title", "") + "（沒有變化）"})
             elif f.get("id") == "priv_user_tasks":

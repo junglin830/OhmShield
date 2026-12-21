@@ -30,7 +30,7 @@ import subprocess
 import sys
 import time
 
-VERSION = '1.5.0'  # 1.5.0 觀察名單：還不確定要不要留的排程／啟動項先列入觀察，不扣分不重複通知，有變化才提醒
+VERSION = '1.5.1'  # 1.5.1 觀察的項目可標成「已決定保留」：不再列在待辦，但繼續比對；高權限排程改以排程為單位並標出已停用的。 1.5.0 觀察名單：還不確定要不要留的排程／啟動項先列入觀察，不扣分不重複通知，有變化才提醒
 # 舊：VERSION = '1.4.0'  # 1.4.0 Defender 偵測事件自動分診（解碼被擋指令、AI 工具誤判自動降級）、排程/啟動項逐筆自動記入基準、陰影複製看是誰建的、AI 代理被當後門的規則
 # 舊：VERSION = '1.3.0'  # 1.3.0 根憑證自動分級（實體位置/用途/Windows 自動更新事件）、排程看簽章、少見自啟動點、系統強化、空讀防呆
 QUICK_CATS = ('proxy', 'winhttp', 'env_proxy', 'tool_proxy', 'hosts', 'browser', 'rootcert', 'clickfix', 'defevents', 'admin')
@@ -447,6 +447,27 @@ def _auto_accept_roots(base, findings, snap):
     return True
 
 
+def _priv_tasks(pv, tasks):
+    """管理員輔助回報的「高權限排程＋可改位置的檔案」整理成（標題, 明細）。同一個排程的多個檔案算一筆；已停用的另外標出。"""
+    grp = {}
+    for x in pv:
+        tn, _, rest = str(x).partition('|')
+        f = rest.partition('|')[2] or rest
+        if tn and f and f not in grp.setdefault(tn, []):
+            grp[tn].append(f)
+    if not grp:
+        return None
+    st = {t.get('key'): str(t.get('state', '')).lower() for t in tasks if isinstance(t, dict)}
+    off = [t for t in grp if st.get(t) == 'disabled']
+    live = [t for t in grp if t not in off]
+    if live:
+        title = '%d 個高權限排程執行的檔案放在一般程式改得到的位置' % len(live) + ('（另有 %d 個已停用）' % len(off) if off else '')
+    else:
+        title = '%d 個已停用的高權限排程指向一般程式改得到的檔案' % len(off)
+    lines = ['%s%s：%s' % (t.strip('\\'), '（已停用）' if t in off else '', '、'.join(grp[t][:4])) for t in live + off]
+    return title, '\n'.join(lines[:20])
+
+
 def analyse(d, base):
     F = []
     WATCH = []
@@ -539,12 +560,16 @@ def analyse(d, base):
                         who_s = (re.search(r'CN="?([^",]+)', obs['sig']) or [None, obs['sig'].partition('|')[2]])[1]
                         base_txt = '%s\n執行：%s\n簽章：%s%s\n列入觀察：%s%s' % (k, obs['act'][:200], '有效｜' + who_s if obs['sig'].startswith('Valid') else '無有效簽章',
                                                                        '｜以最高權限執行' if obs['rl'] == 'Highest' else '', wl[k].get('since', ''), ('｜' + wl[k]['note']) if wl[k].get('note') else '')
+                        kept = bool(wl[k].get('keep'))      # v1.5.1 已決定保留：不再是待決定的事，但照樣比對
+                        if kept:
+                            base_txt += '\n已決定保留：%s' % wl[k].get('decided', '')
                         if diff:
-                            WATCH.append(dict(id='watch_changed_' + _fp([cat, k]), level='warn', title='觀察中的項目有變化：' + k.strip('\\'), detail=base_txt + '\n變化：' + '；'.join(diff),
-                                              advice='看過沒問題 → 重新執行 watch 指令更新觀察紀錄；不放心 → 停用這個排程／啟動項', obs=None, cat=cat, key=k))
+                            WATCH.append(dict(id='watch_changed_' + _fp([cat, k]), level='warn', title=('保留的項目有變化：' if kept else '觀察中的項目有變化：') + k.strip('\\'), detail=base_txt + '\n變化：' + '；'.join(diff),
+                                              advice='看過沒問題 → 重新執行 %s 指令更新紀錄；不放心 → 停用這個排程／啟動項' % ('keep' if kept else 'watch'), obs=None, cat=cat, key=k, kept=kept))
                         else:
-                            WATCH.append(dict(id='watch_' + _fp([cat, k]), level='info', title='觀察中：' + k.strip('\\'), detail=base_txt + '\n到目前為止沒有變化。',
-                                              advice='確定是自己要的 → 接受為基準；不要了 → 停用或移除', obs=obs if not old else None, cat=cat, key=k))
+                            WATCH.append(dict(id='watch_' + _fp([cat, k]), level='info', title=('已保留、持續比對：' if kept else '觀察中：') + k.strip('\\'), detail=base_txt + '\n到目前為止沒有變化。',
+                                              advice='不用處理；指令、簽章或權限有變化會提醒' if kept else '確定要留 → 執行 keep 指令（不再列待辦、繼續比對）；不要了 → 停用或移除',
+                                              obs=obs if not old else None, cat=cat, key=k, kept=kept))
                     added = [x for x in added if x not in wl]
                     for k in added:
                         it = src.get(k) or {}
@@ -595,6 +620,8 @@ def analyse(d, base):
         add(w['id'], w['cat'], w['level'], w['title'], w['detail'], notify=(w['level'] != 'info'), advice=w['advice'], noscore=(w['level'] == 'info'))
         if len(F) > n0:
             F[-1]['watch'] = True
+            if w.get('kept'):
+                F[-1]['kept'] = True
             if w['obs']:
                 F[-1]['watch_obs'] = dict(cat=w['cat'], key=w['key'], obs=w['obs'])
 
@@ -787,11 +814,11 @@ def analyse(d, base):
             pass
         if af and _age_hours(str(af.get('ts', ''))) > 24 * 4:
             add('admin_helper_stale', 'system', 'warn', '管理員輔助 %d 天沒有回報（排程可能停了）' % (_age_hours(str(af.get('ts', ''))) / 24), '', advice='重新執行安裝腳本')
-        pv = _as_list((af or {}).get('priv_user_tasks'))
-        if pv:
-            add('priv_user_tasks', 'harden', 'info', '%d 個高權限排程執行的檔案放在一般程式改得到的位置' % len(pv),
-                '\n'.join(x.replace('|', '｜') for x in pv[:20]) + '\n這些檔案被改掉，改的人就拿到該排程的權限。能不用最高權限就不要用；一定要用就把檔案放進受保護的資料夾。',
-                noscore=True, advice='逐一確認是否真的需要最高權限')
+        pt = _priv_tasks(_as_list((af or {}).get('priv_user_tasks')), _as_list(d.get('tasks')))
+        if pt:
+            add('priv_user_tasks', 'harden', 'info', pt[0],
+                pt[1] + '\n這些檔案被改掉，改的人就拿到該排程的權限。能不用最高權限就不要用；一定要用就把檔案放進受保護的資料夾。',
+                noscore=True, advice='逐一確認是否真的需要最高權限；已停用又用不到的可以刪掉')
     if af:
         for ex in _as_list(af.get('excl_path')) + _as_list(af.get('excl_process')) + _as_list(af.get('excl_ext')):
             ex = _clean(str(ex))
@@ -1039,7 +1066,7 @@ def quick_scan():
     return rep
 
 
-def watch(cat, key, note='', remove=False):
+def watch(cat, key, note='', remove=False, keep=False):
     """把一個排程／開機啟動項列入觀察（還不確定要不要留）：不扣分、不重複通知，指令／簽章／權限有變化才提醒。"""
     if cat not in ('tasks', 'autostart'):
         raise ValueError('觀察名單只支援 tasks（排程）與 autostart（開機啟動）')
@@ -1047,12 +1074,18 @@ def watch(cat, key, note='', remove=False):
     wl = base.setdefault('watch', {}).setdefault(cat, {})
     if remove:
         wl.pop(key, None)
+    elif keep:      # v1.5.1 已決定保留：留在名單裡繼續比對，但不再當成待決定的事；重新執行＝接受現在的樣子
+        e = wl.setdefault(key, dict(since=_now()))
+        e.update(keep=True, decided=_now())
+        e.pop('obs', None)
+        if note:
+            e['note'] = note[:200]
     else:
         wl[key] = dict(since=_now(), note=note[:200])      # 重新執行＝以現在的樣子重新開始觀察
     base['updated'] = _now()
     _save(BASELINE, base)
-    _event('unwatch' if remove else 'watch', cat=cat, key=key, note=note)
-    return dict(ok=True, cat=cat, key=key, watching=not remove)
+    _event('unwatch' if remove else ('keep' if keep else 'watch'), cat=cat, key=key, note=note)
+    return dict(ok=True, cat=cat, key=key, watching=not remove, keep=bool(keep and not remove))
 
 
 def accept(cat):
@@ -1150,7 +1183,7 @@ def write_html():
 
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else 'scan'
-    if cmd in ('scan', 'quick', 'accept', 'fix', 'rebaseline', 'watch', 'unwatch') and '--escaped' not in argv and _packaged():
+    if cmd in ('scan', 'quick', 'accept', 'fix', 'rebaseline', 'watch', 'unwatch', 'keep') and '--escaped' not in argv and _packaged():
         return _escape_and_rerun(argv)
     argv = [a for a in argv if a != '--escaped']
     if cmd == 'scan':
@@ -1165,8 +1198,8 @@ def main(argv):
             print('quick', r.get('quick_ts'), r['counts'], [f['id'] for f in r['findings']])
     elif cmd == 'accept':
         print(json.dumps(accept(argv[2]), ensure_ascii=False))
-    elif cmd in ('watch', 'unwatch'):      # watch tasks "\\某排程" "備註"
-        print(json.dumps(watch(argv[2], argv[3], ' '.join(argv[4:]), remove=(cmd == 'unwatch')), ensure_ascii=False))
+    elif cmd in ('watch', 'unwatch', 'keep'):      # watch tasks "\\某排程" "備註"；keep＝已決定保留
+        print(json.dumps(watch(argv[2], argv[3], ' '.join(a for a in argv[4:] if a != '--escaped'), remove=(cmd == 'unwatch'), keep=(cmd == 'keep')), ensure_ascii=False))
     elif cmd == 'fix':
         print(json.dumps(fix(argv[2]), ensure_ascii=False))
     elif cmd == 'html':
